@@ -29,10 +29,19 @@ import org.springframework.data.repository.query.Param;
 public interface LoanDeferredChargeBalanceRepository
         extends JpaRepository<LoanDeferredChargeBalance, Long>, JpaSpecificationExecutor<LoanDeferredChargeBalance> {
 
+    @Query("SELECT b FROM LoanDeferredChargeBalance b WHERE b.loan.id = :loanId AND b.closed = FALSE ORDER BY b.date, b.createdDate")
+    List<LoanDeferredChargeBalance> findAllByLoanIdAndClosedFalse(@Param("loanId") Long loanId);
+
     @Query("SELECT b FROM LoanDeferredChargeBalance b WHERE b.loan.id = :loanId AND b.closed = FALSE AND b.deleted = FALSE ORDER BY b.date, b.createdDate")
     List<LoanDeferredChargeBalance> findAllByLoanIdAndDeletedFalseAndClosedFalse(@Param("loanId") Long loanId);
 
     Optional<LoanDeferredChargeBalance> findByLoanChargeIdAndDeletedFalseAndClosedFalse(Long loanChargeId);
+
+    /**
+     * Any non-deleted balance for the charge, open or closed. Used when creating or reversing a deferral so a closed
+     * balance (fully amortized) still blocks a second DEFERRED_CHARGE and can still be reversed on undo.
+     */
+    Optional<LoanDeferredChargeBalance> findByLoanChargeIdAndDeletedFalse(Long loanChargeId);
 
     Optional<LoanDeferredChargeBalance> findByLoanIdAndLoanTransactionIdAndDeletedFalseAndClosedFalse(Long loanId, Long loanTransactionId);
 }

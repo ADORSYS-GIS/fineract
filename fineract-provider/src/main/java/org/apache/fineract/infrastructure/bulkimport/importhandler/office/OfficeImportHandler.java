@@ -29,9 +29,13 @@ import org.apache.fineract.command.core.CommandDispatcher;
 import org.apache.fineract.infrastructure.bulkimport.constants.OfficeConstants;
 import org.apache.fineract.infrastructure.bulkimport.constants.TemplatePopulateImportConstants;
 import org.apache.fineract.infrastructure.bulkimport.data.Count;
+import org.apache.fineract.infrastructure.bulkimport.data.GlobalEntityType;
+import org.apache.fineract.infrastructure.bulkimport.importhandler.BulkImportTemplateLayout;
 import org.apache.fineract.infrastructure.bulkimport.importhandler.ImportHandler;
 import org.apache.fineract.infrastructure.bulkimport.importhandler.ImportHandlerUtils;
+import org.apache.fineract.infrastructure.bulkimport.importhandler.ImportHandlerUtils.MandatoryColumn;
 import org.apache.fineract.infrastructure.core.service.ExternalIdFactory;
+import org.apache.fineract.infrastructure.security.service.PlatformSecurityContext;
 import org.apache.fineract.organisation.office.command.OfficeCreateCommand;
 import org.apache.fineract.organisation.office.data.OfficeCreateRequest;
 import org.apache.fineract.organisation.office.data.OfficeCreateResponse;
@@ -53,14 +57,20 @@ public class OfficeImportHandler implements ImportHandler {
     private static final Logger LOG = LoggerFactory.getLogger(OfficeImportHandler.class);
     static final String PARENT_OFFICE_ID_NOT_POSITIVE = "Parent OfficeId must be a positive number";
     private final CommandDispatcher dispatcher;
+    private final PlatformSecurityContext context;
 
     @Autowired
-    public OfficeImportHandler(final CommandDispatcher dispatcher) {
+    public OfficeImportHandler(final CommandDispatcher dispatcher, final PlatformSecurityContext context) {
         this.dispatcher = dispatcher;
+        this.context = context;
     }
 
     @Override
     public Count process(final Workbook workbook, final String locale, final String dateFormat) {
+        if (this.context.authenticatedUser().hasNotPermissionForAnyOf("ALL_FUNCTIONS", "CREATE_OFFICE")) {
+            return ImportHandlerUtils.rejectUnauthorizedRows(workbook.getSheet(TemplatePopulateImportConstants.OFFICE_SHEET_NAME),
+                    OfficeConstants.STATUS_COL, "User has no authority to create offices", GlobalEntityType.OFFICES);
+        }
         AtomicInteger errorCount = new AtomicInteger();
         Map<Integer, String> rowErrors = new HashMap<>();
         List<OfficeData> offices = readExcelFile(workbook, locale, dateFormat, errorCount, rowErrors);
@@ -71,7 +81,7 @@ public class OfficeImportHandler implements ImportHandler {
             final AtomicInteger errorCount, final Map<Integer, String> rowErrors) {
         List<OfficeData> offices = new ArrayList<>();
         Sheet officeSheet = workbook.getSheet(TemplatePopulateImportConstants.OFFICE_SHEET_NAME);
-        Integer noOfEntries = ImportHandlerUtils.getNumberOfRows(officeSheet, 0);
+        Integer noOfEntries = BulkImportTemplateLayout.of(GlobalEntityType.OFFICES).countRows(officeSheet);
         for (int rowIndex = 1; rowIndex <= noOfEntries; rowIndex++) {
             Row row = officeSheet.getRow(rowIndex);
             if (ImportHandlerUtils.isNotImported(row, OfficeConstants.STATUS_COL)) {
@@ -86,13 +96,61 @@ public class OfficeImportHandler implements ImportHandler {
     }
 
     private OfficeData readOffice(final Row row, final String locale, final String dateFormat, final Map<Integer, String> rowErrors) {
+        final String missingColumns = ImportHandlerUtils.missingColumnsError(row,
+                new MandatoryColumn(OfficeConstants.OFFICE_NAME_COL, "Office Name"),
+                new MandatoryColumn(OfficeConstants.OPENED_ON_COL, "Opened On Date"));
+        if (missingColumns != null) {
+            rowErrors.putIfAbsent(row.getRowNum(), missingColumns);
+        }
         String officeName = ImportHandlerUtils.readAsString(OfficeConstants.OFFICE_NAME_COL, row);
-        Long parentId = readParentOfficeId(row, rowErrors);
+        Long parentId = readParentOffice(row, rowErrors);
+        if (parentId == null) {
+            final String parentOffice = ImportHandlerUtils.readAsString(OfficeConstants.PARENT_OFFICE_NAME_COL, row);
+            rowErrors.putIfAbsent(row.getRowNum(),
+                    parentOffice == null ? "Parent Office is mandatory" : "Parent Office '" + parentOffice + "' not found");
+        }
         LocalDate openedDate = ImportHandlerUtils.readAsDate(OfficeConstants.OPENED_ON_COL, row, dateFormat, locale);
         String externalId = ImportHandlerUtils.readAsString(OfficeConstants.EXTERNAL_ID_COL, row);
         OfficeData office = OfficeData.importInstance(officeName, parentId, openedDate, ExternalIdFactory.produce(externalId));
         office.setImportFields(row.getRowNum(), locale, dateFormat);
         return office;
+    }
+
+    static Long readParentOffice(final Row row, final Map<Integer, String> rowErrors) {
+        final Long parentId = readParentOfficeId(row, rowErrors);
+        final Cell parentIdCell = row.getCell(OfficeConstants.PARENT_OFFICE_ID_COL);
+        if (parentId == null || parentIdCell == null || parentIdCell.getCellType() == CellType.FORMULA) {
+            return parentId;
+        }
+        final String parentName = ImportHandlerUtils.readAsString(OfficeConstants.PARENT_OFFICE_NAME_COL, row);
+        if (parentName != null && hasOfficeList(row.getSheet())) {
+            final Long namedId = findListedOfficeId(row.getSheet(), parentName);
+            if (namedId == null) {
+                rowErrors.putIfAbsent(row.getRowNum(), "Parent Office '" + parentName + "' not found");
+            } else if (!namedId.equals(parentId)) {
+                rowErrors.putIfAbsent(row.getRowNum(), "Parent Office '" + parentName + "' does not match Parent OfficeId " + parentId);
+            }
+        }
+        return parentId;
+    }
+
+    private static Long findListedOfficeId(final Sheet sheet, final String officeName) {
+        for (Row lookupRow : sheet) {
+            if (lookupRow.getRowNum() > 0
+                    && officeName.equals(ImportHandlerUtils.readAsString(OfficeConstants.LOOKUP_OFFICE_COL, lookupRow))) {
+                return ImportHandlerUtils.readAsLong(OfficeConstants.LOOKUP_OFFICE_ID_COL, lookupRow);
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasOfficeList(final Sheet sheet) {
+        for (Row lookupRow : sheet) {
+            if (lookupRow.getRowNum() > 0 && ImportHandlerUtils.readAsLong(OfficeConstants.LOOKUP_OFFICE_ID_COL, lookupRow) != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Long readParentOfficeId(final Row row, final Map<Integer, String> rowErrors) {

@@ -38,6 +38,7 @@ import org.apache.fineract.infrastructure.configuration.serialization.ExternalSe
 import org.apache.fineract.infrastructure.core.api.JsonCommand;
 import org.apache.fineract.infrastructure.core.data.CommandProcessingResult;
 import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
+import org.apache.fineract.infrastructure.core.service.StringUtil;
 import org.apache.fineract.infrastructure.security.service.PlatformSecurityContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -150,12 +151,8 @@ class ExternalServiceWritePlatformServiceJpaRepositoryImplTest {
         verify(repository).saveAndFlush(password);
     }
 
-    /**
-     * Documents existing behaviour: the masked password "XXXX" is not reported as a change and not saved explicitly,
-     * but the value of the loaded property is still set to "XXXX".
-     */
     @Test
-    void updateWithTheMaskedPasswordReportsNothingAndDoesNotSaveButSetsTheValue() {
+    void updateWithThePasswordPlaceholderKeepsTheStoredPassword() {
         final ExternalServicesProperties password = property("password", "secret");
 
         final CommandProcessingResult result = update("""
@@ -163,8 +160,46 @@ class ExternalServiceWritePlatformServiceJpaRepositoryImplTest {
                 """, "password");
 
         assertTrue(changesOf(result).isEmpty());
-        assertEquals("XXXX", password.getValue());
+        assertEquals("secret", password.getValue());
         verify(repository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void updateWithTheMaskedFormOfTheStoredPasswordKeepsIt() {
+        final String stored = "realSecret123";
+        final ExternalServicesProperties password = property("password", stored);
+
+        final CommandProcessingResult result = update("{\"password\": \"" + StringUtil.maskValue(stored) + "\"}", "password");
+
+        assertTrue(changesOf(result).isEmpty());
+        assertEquals(stored, password.getValue());
+        verify(repository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void updateWithTheMaskedFormOfAShortStoredPasswordKeepsIt() {
+        final ExternalServicesProperties password = property("password", "abc");
+
+        final CommandProcessingResult result = update("""
+                {"password": "****"}
+                """, "password");
+
+        assertTrue(changesOf(result).isEmpty());
+        assertEquals("abc", password.getValue());
+        verify(repository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void updateOfANonPasswordPropertyWithThePlaceholderStoresIt() {
+        final ExternalServicesProperties username = property("username", "user@example.com");
+
+        final CommandProcessingResult result = update("""
+                {"username": "XXXX"}
+                """, "username");
+
+        assertEquals(Map.of("value", "XXXX"), result.getChanges());
+        assertEquals("XXXX", username.getValue());
+        verify(repository).saveAndFlush(username);
     }
 
     /**
@@ -185,5 +220,42 @@ class ExternalServiceWritePlatformServiceJpaRepositoryImplTest {
         assertEquals("587", port.getValue());
         verify(repository).saveAndFlush(host);
         verify(repository).saveAndFlush(port);
+    }
+
+    @Test
+    void updateWithTheMaskedFormOfAStoredSecretKeepsTheStoredValue() {
+        final String stored = "abcdefgh12345678";
+        final ExternalServicesProperties secretKey = property("s3_secret_key", stored);
+
+        final CommandProcessingResult result = update("{\"s3_secret_key\": \"" + StringUtil.maskValue(stored) + "\"}", "s3_secret_key");
+
+        assertTrue(changesOf(result).isEmpty());
+        assertEquals(stored, secretKey.getValue());
+        verify(repository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void updateWithADifferentValueForAStoredSecretReplacesIt() {
+        final ExternalServicesProperties secretKey = property("s3_secret_key", "abcdefgh12345678");
+
+        final CommandProcessingResult result = update("""
+                {"s3_secret_key": "another-value-9999"}
+                """, "s3_secret_key");
+
+        assertEquals(Map.of("value", "another-value-9999"), result.getChanges());
+        assertEquals("another-value-9999", secretKey.getValue());
+        verify(repository).saveAndFlush(secretKey);
+    }
+
+    @Test
+    void updateOfANonSecretPropertyWithAMaskLikeValueStoresIt() {
+        final String stored = "smtp.example.com";
+        final ExternalServicesProperties host = property("host", stored);
+        final String maskLike = StringUtil.maskValue(stored);
+
+        final CommandProcessingResult result = update("{\"host\": \"" + maskLike + "\"}", "host");
+
+        assertEquals(Map.of("value", maskLike), result.getChanges());
+        assertEquals(maskLike, host.getValue());
     }
 }

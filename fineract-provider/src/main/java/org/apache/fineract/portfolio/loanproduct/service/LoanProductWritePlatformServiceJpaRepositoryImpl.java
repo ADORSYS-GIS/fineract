@@ -160,7 +160,7 @@ public class LoanProductWritePlatformServiceJpaRepositoryImpl implements LoanPro
             // check if the office specific products are enabled. If yes, then
             // save this savings product against a specific office
             // i.e. this savings product is specific for this office.
-            fineractEntityAccessUtil.checkConfigurationAndAddProductResrictionsForUserOffice(
+            fineractEntityAccessUtil.checkConfigurationAndAddProductRestrictionsForUserOffice(
                     FineractEntityAccessType.OFFICE_ACCESS_TO_LOAN_PRODUCTS, loanProduct.getId());
 
             if (command.parameterExists(LoanProductDataValidator.DATATABLES)) {
@@ -263,6 +263,13 @@ public class LoanProductWritePlatformServiceJpaRepositoryImpl implements LoanPro
                 if (!updated) {
                     changes.remove("charges");
                 }
+            }
+
+            if (changes.containsKey("currencyCode")) {
+                // A request can change the currency without charges. Thus, the attached charges must also have the new
+                // currency.
+                final String loanProductCurrencyCode = product.getCurrency().getCode();
+                product.getCharges().forEach(charge -> validateChargeCurrency(charge, loanProductCurrencyCode));
             }
 
             validateDownPaymentCharges(product);
@@ -382,14 +389,9 @@ public class LoanProductWritePlatformServiceJpaRepositoryImpl implements LoanPro
         });
     }
 
-    private List<Charge> assembleListOfProductCharges(final JsonCommand command, final String currencyCode) {
+    private List<Charge> assembleListOfProductCharges(final JsonCommand command, final String loanProductCurrencyCode) {
 
         final List<Charge> charges = new ArrayList<>();
-
-        String loanProductCurrencyCode = command.stringValueOfParameterNamed("currencyCode");
-        if (loanProductCurrencyCode == null) {
-            loanProductCurrencyCode = currencyCode;
-        }
 
         if (command.parameterExists("charges")) {
             final JsonArray chargesArray = command.arrayOfParameterNamed("charges");
@@ -401,11 +403,7 @@ public class LoanProductWritePlatformServiceJpaRepositoryImpl implements LoanPro
                         final Long id = jsonObject.get("id").getAsLong();
 
                         final Charge charge = this.chargeRepository.findOneWithNotFoundDetection(id);
-
-                        if (!loanProductCurrencyCode.equals(charge.getCurrencyCode())) {
-                            final String errorMessage = "Charge and Loan Product must have the same currency.";
-                            throw new InvalidCurrencyException("charge", "attach.to.loan.product", errorMessage);
-                        }
+                        validateChargeCurrency(charge, loanProductCurrencyCode);
                         charges.add(charge);
                     }
                 }
@@ -413,6 +411,13 @@ public class LoanProductWritePlatformServiceJpaRepositoryImpl implements LoanPro
         }
 
         return charges;
+    }
+
+    private void validateChargeCurrency(final Charge charge, final String loanProductCurrencyCode) {
+        if (!loanProductCurrencyCode.equals(charge.getCurrencyCode())) {
+            final String errorMessage = "Charge and Loan Product must have the same currency.";
+            throw new InvalidCurrencyException("charge", "attach.to.loan.product", errorMessage);
+        }
     }
 
     private List<Rate> assembleListOfProductRates(final JsonCommand command) {

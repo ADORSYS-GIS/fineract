@@ -26,7 +26,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -307,6 +306,28 @@ public class WorkingCapitalLoanApplicationValidationTest {
     }
 
     @Test
+    public void testSubmitWithNonExistingDelinquencyBucketId() {
+        final Long productId = createProductWithDelinquencyBucketOverride();
+        final long nonExistingBucketId = Integer.MAX_VALUE;
+        final Long clientId = createClient();
+        final var json = new WorkingCapitalLoanApplicationTestBuilder() //
+                .withClientId(clientId) //
+                .withProductId(productId) //
+                .withPrincipal(BigDecimal.valueOf(5000)) //
+                .withPeriodPaymentRate(WorkingCapitalLoanProductTestBuilder.DEFAULT_PERIOD_PAYMENT_RATE_PERCENT) //
+                .withTotalPaymentVolume(BigDecimal.valueOf(5500)) //
+                .withDelinquencyBucketId(nonExistingBucketId) //
+                .buildSubmitRequest();
+
+        final CallFailedRuntimeException ex = applicationHelper.runSubmitExpectingFailure(json);
+        assertEquals(404, ex.getStatus());
+        assertNotNull(ex.getResponseBody());
+        assertTrue(ex.getResponseBody().contains("error.msg.delinquency.bucket.not.found"));
+        assertTrue(ex.getResponseBody().contains("Delinquency bucket with id `" + nonExistingBucketId + "` is not found."));
+        productHelper.deleteWorkingCapitalLoanProductById(productId);
+    }
+
+    @Test
     public void testSubmitWithInvalidBreachId() {
         final Long productId = createProductWithBreachOverride();
         final Long clientId = createClient();
@@ -344,6 +365,29 @@ public class WorkingCapitalLoanApplicationValidationTest {
         assertNotNull(ex.getDeveloperMessage());
         assertTrue(ex.getDeveloperMessage().contains("Working Capital Breach with id"));
         assertTrue(ex.getDeveloperMessage().contains("was not found"));
+        productHelper.deleteWorkingCapitalLoanProductById(productId);
+    }
+
+    /**
+     * Ids are longs: one beyond the int range must reach the bucket lookup instead of failing int parsing with a 500.
+     */
+    @Test
+    public void testSubmitWithDelinquencyBucketIdBeyondIntRange() {
+        final Long productId = createProductWithDelinquencyBucketOverride();
+        final Long clientId = createClient();
+        final var json = new WorkingCapitalLoanApplicationTestBuilder() //
+                .withClientId(clientId) //
+                .withProductId(productId) //
+                .withPrincipal(BigDecimal.valueOf(5000)) //
+                .withPeriodPaymentRate(WorkingCapitalLoanProductTestBuilder.DEFAULT_PERIOD_PAYMENT_RATE_PERCENT) //
+                .withTotalPaymentVolume(BigDecimal.valueOf(5500)) //
+                .withDelinquencyBucketId(Long.MAX_VALUE) //
+                .buildSubmitRequest();
+
+        final CallFailedRuntimeException ex = applicationHelper.runSubmitExpectingFailure(json);
+        assertEquals(404, ex.getStatus());
+        assertNotNull(ex.getResponseBody());
+        assertTrue(ex.getResponseBody().contains("error.msg.delinquency.bucket.not.found"));
         productHelper.deleteWorkingCapitalLoanProductById(productId);
     }
 
@@ -661,8 +705,8 @@ public class WorkingCapitalLoanApplicationValidationTest {
     public void testSubmitWithSubmittedOnDateAfterExpectedDisbursementDate() {
         final Long productId = createProduct();
         final Long clientId = createClient();
-        final LocalDate submittedOn = LocalDate.now(ZoneId.systemDefault()).plusDays(14);
-        final LocalDate expectedDisbursement = LocalDate.now(ZoneId.systemDefault()).plusDays(7);
+        final LocalDate submittedOn = Utils.getLocalDateOfTenant().plusDays(14);
+        final LocalDate expectedDisbursement = Utils.getLocalDateOfTenant().plusDays(7);
         final var json = new WorkingCapitalLoanApplicationTestBuilder() //
                 .withClientId(clientId) //
                 .withProductId(productId) //
@@ -747,8 +791,8 @@ public class WorkingCapitalLoanApplicationValidationTest {
                 .buildSubmitRequest());
 
         final var modifyJson = new WorkingCapitalLoanApplicationTestBuilder() //
-                .withSubmittedOnDate(LocalDate.now(ZoneId.systemDefault()).plusDays(14)) //
-                .withExpectedDisbursementDate(LocalDate.now(ZoneId.systemDefault()).plusDays(7)) //
+                .withSubmittedOnDate(Utils.getLocalDateOfTenant().plusDays(14)) //
+                .withExpectedDisbursementDate(Utils.getLocalDateOfTenant().plusDays(7)) //
                 .buildModifyRequest();
 
         final CallFailedRuntimeException ex = applicationHelper.runModifyExpectingFailure(loanId, modifyJson);
@@ -1154,7 +1198,7 @@ public class WorkingCapitalLoanApplicationValidationTest {
 
     private Long createProduct() {
         final String uniqueName = "WCL Product " + UUID.randomUUID().toString().substring(0, 8);
-        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 4);
+        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 8);
         return productHelper
                 .createWorkingCapitalLoanProduct(
                         new WorkingCapitalLoanProductTestBuilder().withName(uniqueName).withShortName(uniqueShortName).build())
@@ -1164,7 +1208,7 @@ public class WorkingCapitalLoanApplicationValidationTest {
     private Long createProductWithMinMax(final int minPrincipal, final int maxPrincipal, final BigDecimal minRate,
             final BigDecimal maxRate) {
         final String uniqueName = "WCL Product " + UUID.randomUUID().toString().substring(0, 8);
-        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 4);
+        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 8);
         return productHelper.createWorkingCapitalLoanProduct(new WorkingCapitalLoanProductTestBuilder() //
                 .withName(uniqueName) //
                 .withShortName(uniqueShortName) //
@@ -1180,7 +1224,7 @@ public class WorkingCapitalLoanApplicationValidationTest {
 
     private Long createProductWithDelinquencyBucketOverride() {
         final String uniqueName = "WCL Product " + UUID.randomUUID().toString().substring(0, 8);
-        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 4);
+        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 8);
         return productHelper.createWorkingCapitalLoanProduct(new WorkingCapitalLoanProductTestBuilder() //
                 .withName(uniqueName) //
                 .withShortName(uniqueShortName) //
@@ -1192,7 +1236,7 @@ public class WorkingCapitalLoanApplicationValidationTest {
 
     private Long createProductWithDiscountAllowed() {
         final String uniqueName = "WCL Product " + UUID.randomUUID().toString().substring(0, 8);
-        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 4);
+        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 8);
         return productHelper.createWorkingCapitalLoanProduct(new WorkingCapitalLoanProductTestBuilder() //
                 .withName(uniqueName) //
                 .withShortName(uniqueShortName) //
@@ -1203,7 +1247,7 @@ public class WorkingCapitalLoanApplicationValidationTest {
 
     private Long createProductWithOverridableFalseForDiscountDefault() {
         final String uniqueName = "WCL Product " + UUID.randomUUID().toString().substring(0, 8);
-        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 4);
+        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 8);
         return productHelper.createWorkingCapitalLoanProduct(new WorkingCapitalLoanProductTestBuilder() //
                 .withName(uniqueName) //
                 .withShortName(uniqueShortName) //
@@ -1214,7 +1258,7 @@ public class WorkingCapitalLoanApplicationValidationTest {
 
     private Long createProductWithBreachOverride() {
         final String uniqueName = "WCL Product " + UUID.randomUUID().toString().substring(0, 8);
-        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 4);
+        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 8);
         return productHelper.createWorkingCapitalLoanProduct(new WorkingCapitalLoanProductTestBuilder() //
                 .withName(uniqueName) //
                 .withShortName(uniqueShortName) //
@@ -1226,7 +1270,7 @@ public class WorkingCapitalLoanApplicationValidationTest {
 
     private Long createProductWithoutOverrides() {
         final String uniqueName = "WCL Product " + UUID.randomUUID().toString().substring(0, 8);
-        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 4);
+        final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 8);
         return productHelper.createWorkingCapitalLoanProduct(new WorkingCapitalLoanProductTestBuilder() //
                 .withName(uniqueName) //
                 .withShortName(uniqueShortName) //

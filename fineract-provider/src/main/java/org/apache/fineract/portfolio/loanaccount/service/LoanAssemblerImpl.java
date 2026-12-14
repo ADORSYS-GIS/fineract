@@ -24,6 +24,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -32,6 +33,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.fineract.infrastructure.accountnumberformat.domain.AccountNumberFormat;
@@ -214,7 +216,7 @@ public class LoanAssemblerImpl implements LoanAssembler {
 
         final AccountType loanAccountType = AccountType.fromName(loanTypeStr);
         if (loanAccountType.isIndividualAccount()) {
-            collateral = this.collateralAssembler.fromParsedJson(element);
+            collateral = this.collateralAssembler.fromParsedJsonForLoan(element, null);
         }
 
         final Set<LoanCharge> loanCharges = this.loanChargeAssembler.fromParsedJson(element, disbursementDetails);
@@ -338,17 +340,7 @@ public class LoanAssemblerImpl implements LoanAssembler {
             }
 
             if (this.fromApiJsonHelper.extractBooleanNamed("isParentAccount", element) != null) {
-                // empty table check
-                // TODO: This count here is weird... and seems parent-empty and parent not empty looks the same
-                if (glimRepository.count() != 0) {
-                    // **************Parent-Not an empty
-                    // table********************
-                    createAndSetGLIMAccount(totalLoan, loan, accountNumberFormat, group, applicationId);
-                } else {
-                    // ************** Parent-empty
-                    // table********************
-                    createAndSetGLIMAccount(totalLoan, loan, accountNumberFormat, group, applicationId);
-                }
+                createAndSetGLIMAccount(totalLoan, loan, accountNumberFormat, group, applicationId);
             } else {
                 // TODO: This count here is weird...
                 if (glimRepository.count() != 0) {
@@ -522,7 +514,7 @@ public class LoanAssemblerImpl implements LoanAssembler {
             final AccountType loanType = AccountType.fromName(loanTypeStr);
 
             if (!StringUtils.isBlank(loanTypeStr) && loanType.isIndividualAccount()) {
-                possiblyModifedLoanCollateralItems = this.loanCollateralAssembler.fromParsedJson(command.parsedJson());
+                possiblyModifedLoanCollateralItems = this.loanCollateralAssembler.fromParsedJsonForLoan(command.parsedJson(), loan.getId());
             }
         }
         this.loanScheduleAssembler.updateLoanApplicationAttributes(command, loan, loanProduct, changes);
@@ -732,7 +724,7 @@ public class LoanAssemblerImpl implements LoanAssembler {
         }
 
         if (command.parameterExists(LoanApiConstants.collateralParameterName) && possiblyModifedLoanCollateralItems != null
-                && possiblyModifedLoanCollateralItems.equals(loan.getLoanCollateralManagements())) {
+                && !collateralKeys(possiblyModifedLoanCollateralItems).equals(collateralKeys(loan.getLoanCollateralManagements()))) {
             changes.put(LoanApiConstants.collateralParameterName, loanCollateralManagementMapper.map(possiblyModifedLoanCollateralItems));
         }
 
@@ -860,7 +852,7 @@ public class LoanAssemblerImpl implements LoanAssembler {
             if (!StringUtils.isBlank(loanTypeStr) && loanType.isIndividualAccount()) {
                 final String collateralParamName = "collateral";
                 if (changes.containsKey(collateralParamName)) {
-                    loan.updateLoanCollateral(possiblyModifedLoanCollateralItems);
+                    loan.mergeLoanCollateral(possiblyModifedLoanCollateralItems);
                 }
             }
         }
@@ -961,5 +953,13 @@ public class LoanAssemblerImpl implements LoanAssembler {
         actualChanges.put(Loan.REJECTED_ON_DATE, rejectedOn.format(fmt));
         actualChanges.put(Loan.CLOSED_ON_DATE, rejectedOn.format(fmt));
         return actualChanges;
+    }
+
+    private static Set<List<Object>> collateralKeys(final Set<LoanCollateralManagement> collateral) {
+        if (collateral == null) {
+            return Set.of();
+        }
+        return collateral.stream().map(item -> Arrays.<Object>asList(item.getId(), item.getClientCollateralManagement().getId(),
+                item.getQuantity() == null ? null : item.getQuantity().stripTrailingZeros())).collect(Collectors.toSet());
     }
 }

@@ -47,6 +47,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
@@ -68,6 +69,7 @@ import org.apache.fineract.infrastructure.core.serialization.ApiRequestJsonSeria
 import org.apache.fineract.infrastructure.core.serialization.DefaultToApiJsonSerializer;
 import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
 import org.apache.fineract.infrastructure.core.service.Page;
+import org.apache.fineract.infrastructure.core.service.SearchParameters;
 import org.apache.fineract.infrastructure.security.service.PlatformSecurityContext;
 import org.apache.fineract.infrastructure.security.service.SqlValidator;
 import org.apache.fineract.portfolio.account.data.PortfolioAccountData;
@@ -165,7 +167,11 @@ public class FixedDepositAccountsApiResource {
         this.context.authenticatedUser().validateHasReadPermission(DepositsApiConstants.FIXED_DEPOSIT_ACCOUNT_RESOURCE_NAME);
         sqlValidator.validate(orderBy);
         sqlValidator.validate(sortOrder);
-        final PaginationParameters paginationParameters = PaginationParameters.builder().paged(Boolean.TRUE.equals(paged)).limit(limit)
+        // The default and the maximum page size apply only to a paged request. A request that is not paged does not
+        // give
+        // the total, thus it keeps its limit. If it has no limit, it gives all the rows.
+        final Integer pageLimit = Boolean.TRUE.equals(paged) ? Integer.valueOf(SearchParameters.pageLimit(limit)) : limit;
+        final PaginationParameters paginationParameters = PaginationParameters.builder().paged(Boolean.TRUE.equals(paged)).limit(pageLimit)
                 .offset(offset).orderBy(orderBy).sortOrder(sortOrder).build();
         final ApiRequestJsonSerializationSettings settings = this.apiRequestParameterHelper.process(uriInfo.getQueryParameters());
 
@@ -260,7 +266,7 @@ public class FixedDepositAccountsApiResource {
         request.put("principalAmount", principalAmount);
         String apiRequestBodyAsJson = toApiJsonSerializer.serialize(request);
         JsonElement jsonElement = fromJsonHelper.parse(apiRequestBodyAsJson);
-        HashMap<String, Object> result = fixedDepositAccountInterestCalculationService
+        Map<String, Object> result = fixedDepositAccountInterestCalculationService
                 .calculateInterest(new JsonQuery(apiRequestBodyAsJson, jsonElement, fromJsonHelper));
 
         return toApiJsonSerializer.serializeResult(result);

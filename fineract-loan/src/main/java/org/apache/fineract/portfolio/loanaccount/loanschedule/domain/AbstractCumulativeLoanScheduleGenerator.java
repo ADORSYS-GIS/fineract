@@ -34,6 +34,7 @@ import java.util.ListIterator;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.SortedMap;
 import java.util.TreeMap;
 import lombok.RequiredArgsConstructor;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
@@ -41,6 +42,7 @@ import org.apache.fineract.infrastructure.core.service.MathUtil;
 import org.apache.fineract.organisation.monetary.data.CurrencyData;
 import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
 import org.apache.fineract.organisation.monetary.domain.Money;
+import org.apache.fineract.organisation.monetary.domain.MoneyHelper;
 import org.apache.fineract.organisation.monetary.mapper.CurrencyMapper;
 import org.apache.fineract.organisation.workingdays.data.AdjustedDateDetailsDTO;
 import org.apache.fineract.organisation.workingdays.domain.RepaymentRescheduleType;
@@ -958,14 +960,6 @@ public abstract class AbstractCumulativeLoanScheduleGenerator implements LoanSch
         }
     }
 
-    /**
-     * @param loanApplicationTerms
-     * @param holidayDetailDTO
-     * @param currency
-     * @param scheduleParams
-     * @param lastRestDate
-     * @param detail
-     */
     private void handleLatePayments(final LoanApplicationTerms loanApplicationTerms, final HolidayDetailDTO holidayDetailDTO,
             final MonetaryCurrency currency, LoanScheduleParams scheduleParams, LocalDate lastRestDate, RecalculationDetail detail) {
         updateLatePaidAmountsToPrincipalMap(detail.getTransaction(), loanApplicationTerms, currency, holidayDetailDTO, lastRestDate,
@@ -1063,15 +1057,6 @@ public abstract class AbstractCumulativeLoanScheduleGenerator implements LoanSch
         }
     }
 
-    /**
-     * @param loanApplicationTerms
-     * @param scheduleParams
-     * @param previousRepaymentDate
-     * @param scheduledDueDate
-     * @param interestRatesForInstallments
-     * @param mc
-     * @return
-     */
     private LoanTermVariationParams applyLoanTermVariations(final LoanApplicationTerms loanApplicationTerms,
             final LoanScheduleParams scheduleParams, final LocalDate previousRepaymentDate, final LocalDate scheduledDueDate,
             Collection<LoanTermVariationsData> interestRatesForInstallments, PaymentPeriodsInOneYearCalculator calculator, MathContext mc) {
@@ -1195,17 +1180,12 @@ public abstract class AbstractCumulativeLoanScheduleGenerator implements LoanSch
     }
 
     /**
-     * @param loanApplicationTerms
-     * @param scheduledDueDate
-     * @param exceptionDataListIterator
-     * @param instalmentNumber
      * @param totalCumulativePrincipal
      *            TODO
      * @param totalCumulativeInterest
      *            TODO
      * @param mc
      *            TODO
-     * @return
      */
     private LoanTermVariationParams applyExceptionLoanTermVariations(final LoanApplicationTerms loanApplicationTerms,
             final LocalDate scheduledDueDate, final ListIterator<LoanTermVariationsData> exceptionDataListIterator, int instalmentNumber,
@@ -1279,12 +1259,6 @@ public abstract class AbstractCumulativeLoanScheduleGenerator implements LoanSch
         return new LoanTermVariationParams(skipPeriod, recalculateAmounts, modifiedScheduledDueDate, variationsData);
     }
 
-    /**
-     * @param loanApplicationTerms
-     * @param scheduleParams
-     * @param interestRates
-     * @param interestRatesForInstallments
-     */
     private void applyLoanVariationsForPartialScheduleGenerate(final LoanApplicationTerms loanApplicationTerms,
             LoanScheduleParams scheduleParams, final Collection<LoanTermVariationsData> interestRates,
             final Collection<LoanTermVariationsData> interestRatesForInstallments) {
@@ -1876,8 +1850,8 @@ public abstract class AbstractCumulativeLoanScheduleGenerator implements LoanSch
      * as per rest) changes to single map for interest calculation
      *
      */
-    private TreeMap<LocalDate, Money> mergeVariationsToMap(LoanApplicationTerms loanApplicationTerms, final LoanScheduleParams params) {
-        TreeMap<LocalDate, Money> map = new TreeMap<>(params.getLatePaymentMap());
+    private SortedMap<LocalDate, Money> mergeVariationsToMap(LoanApplicationTerms loanApplicationTerms, final LoanScheduleParams params) {
+        SortedMap<LocalDate, Money> map = new TreeMap<>(params.getLatePaymentMap());
         for (Map.Entry<LocalDate, Money> mapEntry : params.getDisburseDetailMap().entrySet()) {
             Money value = mapEntry.getValue();
             if (map.containsKey(mapEntry.getKey())) {
@@ -1955,7 +1929,7 @@ public abstract class AbstractCumulativeLoanScheduleGenerator implements LoanSch
     public abstract PrincipalInterest calculatePrincipalInterestComponentsForPeriod(PaymentPeriodsInOneYearCalculator calculator,
             BigDecimal interestCalculationGraceOnRepaymentPeriodFraction, Money totalCumulativePrincipal, Money totalCumulativeInterest,
             Money totalInterestDueForLoan, Money cumulatingInterestPaymentDueToGrace, Money outstandingBalance,
-            LoanApplicationTerms loanApplicationTerms, int periodNumber, MathContext mc, TreeMap<LocalDate, Money> principalVariation,
+            LoanApplicationTerms loanApplicationTerms, int periodNumber, MathContext mc, SortedMap<LocalDate, Money> principalVariation,
             Map<LocalDate, Money> compoundingMap, LocalDate periodStartDate, LocalDate periodEndDate,
             Collection<LoanTermVariationsData> termVariations);
 
@@ -2850,8 +2824,9 @@ public abstract class AbstractCumulativeLoanScheduleGenerator implements LoanSch
         }
         int totalNumberOfDays = DateUtils.getExactDifferenceInDays(startDate, dueDate);
         int daysToBeAccrued = DateUtils.getExactDifferenceInDays(startDate, targetDate);
-        double interestPerDay = interest.doubleValue() / totalNumberOfDays;
-        interestPortion = BigDecimal.valueOf(interestPerDay * daysToBeAccrued);
+        // Multiply before dividing in BigDecimal: dividing first in double can round a half cent the wrong way
+        interestPortion = interest.multiply(BigDecimal.valueOf(daysToBeAccrued)).divide(BigDecimal.valueOf(totalNumberOfDays),
+                MoneyHelper.getMathContext());
         return Money.of(currency, interestPortion);
     }
 }

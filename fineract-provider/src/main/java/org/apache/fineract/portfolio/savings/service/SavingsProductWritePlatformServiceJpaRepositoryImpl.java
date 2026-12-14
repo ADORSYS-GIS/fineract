@@ -21,6 +21,7 @@ package org.apache.fineract.portfolio.savings.service;
 import static org.apache.fineract.portfolio.savings.SavingsApiConstants.SAVINGS_PRODUCT_RESOURCE_NAME;
 import static org.apache.fineract.portfolio.savings.SavingsApiConstants.accountingRuleParamName;
 import static org.apache.fineract.portfolio.savings.SavingsApiConstants.chargesParamName;
+import static org.apache.fineract.portfolio.savings.SavingsApiConstants.currencyCodeParamName;
 import static org.apache.fineract.portfolio.savings.SavingsApiConstants.taxGroupIdParamName;
 
 import jakarta.persistence.PersistenceException;
@@ -114,7 +115,7 @@ public class SavingsProductWritePlatformServiceJpaRepositoryImpl implements Savi
             // check if the office specific products are enabled. If yes, then
             // save this savings product against a specific office
             // i.e. this savings product is specific for this office.
-            fineractEntityAccessUtil.checkConfigurationAndAddProductResrictionsForUserOffice(
+            fineractEntityAccessUtil.checkConfigurationAndAddProductRestrictionsForUserOffice(
                     FineractEntityAccessType.OFFICE_ACCESS_TO_SAVINGS_PRODUCTS, product.getId());
 
             return new CommandProcessingResultBuilder() //
@@ -150,6 +151,12 @@ public class SavingsProductWritePlatformServiceJpaRepositoryImpl implements Savi
                 if (!updated) {
                     changes.remove(chargesParamName);
                 }
+            }
+
+            if (changes.containsKey(currencyCodeParamName)) {
+                // A request can change the currency without charges. Thus, the attached charges must also have the new
+                // currency.
+                this.savingsProductAssembler.validateChargesCurrency(product.charges(), product.currency().getCode());
             }
 
             if (changes.containsKey(taxGroupIdParamName)) {

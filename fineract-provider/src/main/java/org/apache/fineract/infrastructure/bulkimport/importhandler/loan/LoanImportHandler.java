@@ -28,15 +28,19 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.fineract.commands.domain.CommandWrapper;
 import org.apache.fineract.commands.service.CommandWrapperBuilder;
 import org.apache.fineract.commands.service.PortfolioCommandSourceWritePlatformService;
 import org.apache.fineract.infrastructure.bulkimport.constants.LoanConstants;
 import org.apache.fineract.infrastructure.bulkimport.constants.TemplatePopulateImportConstants;
 import org.apache.fineract.infrastructure.bulkimport.data.Count;
+import org.apache.fineract.infrastructure.bulkimport.data.GlobalEntityType;
+import org.apache.fineract.infrastructure.bulkimport.importhandler.BulkImportTemplateLayout;
 import org.apache.fineract.infrastructure.bulkimport.importhandler.ImportHandler;
 import org.apache.fineract.infrastructure.bulkimport.importhandler.ImportHandlerUtils;
 import org.apache.fineract.infrastructure.bulkimport.importhandler.helper.DateSerializer;
@@ -54,8 +58,10 @@ import org.apache.fineract.portfolio.loanaccount.data.LoanCollateralManagementDa
 import org.apache.fineract.portfolio.loanaccount.data.LoanTransactionData;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanCharge;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanRepaymentScheduleTransactionProcessorFactory;
-import org.apache.fineract.portfolio.loanaccount.domain.transactionprocessor.LoanRepaymentScheduleTransactionProcessor;
 import org.apache.fineract.portfolio.loanaccount.exception.InvalidAmountOfCollateralQuantity;
+import org.apache.fineract.portfolio.loanaccount.exception.LoanTransactionProcessingStrategyNotFoundException;
+import org.apache.fineract.portfolio.loanproduct.domain.LoanProduct;
+import org.apache.fineract.portfolio.loanproduct.domain.LoanProductRepository;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.IndexedColors;
 import org.apache.poi.ss.usermodel.Row;
@@ -69,9 +75,12 @@ import org.springframework.stereotype.Service;
 public class LoanImportHandler implements ImportHandler {
 
     public static final String EMPTY_STR = "";
+    private static final String REPAYMENT_STRATEGY_LABEL = "Repayment Strategy";
     private final PortfolioCommandSourceWritePlatformService commandsSourceWritePlatformService;
 
     private final LoanRepaymentScheduleTransactionProcessorFactory loanRepaymentScheduleTransactionProcessorFactory;
+
+    private final LoanProductRepository loanProductRepository;
 
     @Override
     public Count process(final Workbook workbook, final String locale, final String dateFormat) {
@@ -89,7 +98,7 @@ public class LoanImportHandler implements ImportHandler {
             final List<LoanTransactionData> loanRepayments, final List<DisbursementData> disbursalDates, List<String> statuses,
             final String locale, final String dateFormat, final AtomicInteger errorCount) {
         Sheet loanSheet = workbook.getSheet(TemplatePopulateImportConstants.LOANS_SHEET_NAME);
-        Integer noOfEntries = ImportHandlerUtils.getNumberOfRows(loanSheet, TemplatePopulateImportConstants.FIRST_COLUMN_INDEX);
+        Integer noOfEntries = BulkImportTemplateLayout.of(GlobalEntityType.LOANS).countRows(loanSheet);
         for (int rowIndex = 1; rowIndex <= noOfEntries; rowIndex++) {
             Row row;
             row = loanSheet.getRow(rowIndex);
@@ -244,16 +253,7 @@ public class LoanImportHandler implements ImportHandler {
             arrearsTolerance = BigDecimal.valueOf(ImportHandlerUtils.readAsDouble(LoanConstants.ARREARS_TOLERANCE_COL, row));
         }
 
-        String loanRepaymentScheduleTransactionProcessorStrategy = ImportHandlerUtils.readAsString(LoanConstants.REPAYMENT_STRATEGY_COL,
-                row);
-        LoanRepaymentScheduleTransactionProcessor loanRepaymentScheduleTransactionProcessor = loanRepaymentScheduleTransactionProcessorFactory
-                .determineProcessor(loanRepaymentScheduleTransactionProcessorStrategy);
-
-        String repaymentStrategyCode = "mifos-standard-strategy";
-
-        if (loanRepaymentScheduleTransactionProcessor != null) {
-            repaymentStrategyCode = loanRepaymentScheduleTransactionProcessor.getCode();
-        }
+        String repaymentStrategyCode = ImportHandlerUtils.readAsString(LoanConstants.REPAYMENT_STRATEGY_COL, row);
         Integer graceOnPrincipalPayment = ImportHandlerUtils.readAsInt(LoanConstants.GRACE_ON_PRINCIPAL_PAYMENT_COL, row);
         Integer graceOnInterestPayment = ImportHandlerUtils.readAsInt(LoanConstants.GRACE_ON_INTEREST_PAYMENT_COL, row);
         Integer graceOnInterestCharged = ImportHandlerUtils.readAsInt(LoanConstants.GRACE_ON_INTEREST_CHARGED_COL, row);
@@ -439,6 +439,23 @@ public class LoanImportHandler implements ImportHandler {
         return Count.instance(successCount, errorCount);
     }
 
+    private String resolveRepaymentStrategyCode(final String repaymentStrategy, final Long productId) {
+        if (StringUtils.isBlank(repaymentStrategy)) {
+            return productRepaymentStrategyCode(productId);
+        }
+        try {
+            return loanRepaymentScheduleTransactionProcessorFactory.determineProcessor(repaymentStrategy).getCode();
+        } catch (LoanTransactionProcessingStrategyNotFoundException e) {
+            throw new IllegalArgumentException(REPAYMENT_STRATEGY_LABEL + " '" + repaymentStrategy + "' not found", e);
+        }
+    }
+
+    private String productRepaymentStrategyCode(final Long productId) {
+        return Optional.ofNullable(productId).flatMap(loanProductRepository::findById)
+                .map(LoanProduct::getTransactionProcessingStrategyCode).filter(StringUtils::isNotBlank)
+                .orElseThrow(() -> new IllegalArgumentException(REPAYMENT_STRATEGY_LABEL + " is mandatory"));
+    }
+
     private void writeLoanErrorMessage(final Workbook workbook, final String loanId, final String errorMessage, final int progressLevel,
             final Cell statusCell, final Cell errorReportCell, final Row row) {
         String status = EMPTY_STR;
@@ -531,6 +548,9 @@ public class LoanImportHandler implements ImportHandler {
     }
 
     private CommandProcessingResult importLoan(final List<LoanAccountData> loans, final int rowIndex, final String dateFormat) {
+        LoanAccountData loan = loans.get(rowIndex);
+        loan.setTransactionProcessingStrategyCode(
+                resolveRepaymentStrategyCode(loan.getTransactionProcessingStrategyCode(), loan.getProductId()));
         GsonBuilder gsonBuilder = GoogleGsonSerializerHelper.createGsonBuilder();
         gsonBuilder.registerTypeAdapter(LocalDate.class, new DateSerializer(dateFormat, loans.get(rowIndex).getLocale()));
         gsonBuilder.registerTypeAdapter(EnumOptionData.class, new EnumOptionDataValueSerializer());

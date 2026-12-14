@@ -252,6 +252,9 @@ public class ClientCreateUpdateWritePlatformService {
                     lastname, fullname, activationDate, officeJoiningDate, externalId, mobileNo, emailAddress, staff, submittedOnDate,
                     savingsProductId, savingsAccountId, dataOfBirth, gender, clientType, clientClassification, legalForm.getValue(),
                     isStaff);
+            fromApiJsonDeserializer.validateClient(newClient.getFullname(), newClient.getFirstname(), newClient.getMiddlename(),
+                    newClient.getLastname(), newClient.getSubmittedOnDate(), newClient.getActivationDate(), newClient.getReopenedDate(),
+                    newClient.getOffice());
 
             // Account Number generation
             this.clientRepository.saveAndFlush(newClient);
@@ -325,9 +328,6 @@ public class ClientCreateUpdateWritePlatformService {
 
     /**
      * This method extracts ClientNonPerson details from Client command and creates a new ClientNonPerson record
-     *
-     * @param client
-     * @param command
      */
     public void extractAndCreateClientNonPerson(Client client, JsonCommand command) {
         final JsonElement clientNonPersonElement = this.fromApiJsonHelper
@@ -340,9 +340,12 @@ public class ClientCreateUpdateWritePlatformService {
             final LocalDate incorpValidityTill = this.fromApiJsonHelper
                     .extractLocalDateNamed(ClientApiConstants.incorpValidityTillParamName, clientNonPersonElement);
 
-            CodeValue clientNonPersonConstitution = null;
             final Long clientNonPersonConstitutionId = this.fromApiJsonHelper.extractLongNamed(ClientApiConstants.constitutionIdParamName,
                     clientNonPersonElement);
+
+            fromApiJsonDeserializer.validateClientNonPersonForCreate(client.getDateOfBirth(), incorpValidityTill,
+                    clientNonPersonConstitutionId);
+            CodeValue clientNonPersonConstitution = null;
             if (clientNonPersonConstitutionId != null) {
                 clientNonPersonConstitution = this.codeValueRepository.findOneByCodeNameAndIdWithNotFoundDetection(
                         ClientApiConstants.CLIENT_NON_PERSON_CONSTITUTION, clientNonPersonConstitutionId);
@@ -512,7 +515,8 @@ public class ClientCreateUpdateWritePlatformService {
                 clientForUpdate.setSubmittedOnDate(command.localDateValueOfParameterNamed(ClientApiConstants.submittedOnDateParamName));
             }
 
-            clientForUpdate.validateUpdate();
+            fromApiJsonDeserializer.validateUpdate(clientForUpdate.getSubmittedOnDate(), clientForUpdate.getActivationDate(),
+                    clientForUpdate.getReopenedDate(), clientForUpdate.getOffice());
 
             clientForUpdate.deriveDisplayName();
 

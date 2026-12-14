@@ -818,7 +818,7 @@ public class LoanChargeOffAccountingTest extends FeignLoanTestBase {
     private PostLoanProductsResponse createLoanProductWithAdvancedChargeOffAccounting(PostCodeValueDataResponse chargeOffReason,
             Account chargeOffDelinquentExpenseAccount) {
         return loanHelper.createLoanProduct(new PostLoanProductsRequest().name(Utils.uniqueRandomStringGenerator("LOAN_PRODUCT_", 6))//
-                .shortName(Utils.uniqueRandomStringGenerator("", 4))//
+                .shortName(Utils.uniqueRandomStringGenerator("", 8))//
                 .description("Loan Product Description")//
                 .includeInBorrowerCycle(false)//
                 .currencyCode("USD")//
@@ -833,9 +833,9 @@ public class LoanChargeOffAccountingTest extends FeignLoanTestBase {
                 .numberOfRepayments(1)//
                 .maxNumberOfRepayments(30)//
                 .isLinkedToFloatingInterestRates(false)//
-                .minInterestRatePerPeriod((double) 0)//
+                .minInterestRatePerPeriod(0.0)//
                 .interestRatePerPeriod(0.0)//
-                .maxInterestRatePerPeriod((double) 100)//
+                .maxInterestRatePerPeriod(100.0)//
                 .interestRateFrequencyType(2)//
                 .repaymentEvery(30)//
                 .repaymentFrequencyType(0L)//

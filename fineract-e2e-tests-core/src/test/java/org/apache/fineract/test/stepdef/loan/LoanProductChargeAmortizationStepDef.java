@@ -50,12 +50,15 @@ import org.apache.fineract.test.stepdef.AbstractStepDef;
 public class LoanProductChargeAmortizationStepDef extends AbstractStepDef {
 
     private static final String PRODUCT_ID = "chargeAmortizationLoanProductId";
+    static final String CUMULATIVE_PRODUCT = "chargeAmortizationLoanProductCumulative";
     private static final String LOCALE_EN = "en";
     private static final String LOAN_SCHEDULE_TYPE = "loanScheduleType";
     private static final String ACCOUNTING_RULE = "accountingRule";
     private static final String ENABLE_CHARGE_AMORTIZATION = "enableChargeAmortization";
+    private static final String ENABLE_ACCRUAL_ACTIVITY_POSTING = "enableAccrualActivityPosting";
     private static final String DEFERRED_INCOME_LIABILITY_MAPPED = "deferredIncomeLiabilityMapped";
     private static final String ATTACH_CHARGE = "attachCharge";
+    private static final String MULTI_DISBURSE = "multiDisburse";
 
     private final FineractFeignClient fineractClient;
     private final LoanProductsRequestFactory loanProductsRequestFactory;
@@ -63,9 +66,10 @@ public class LoanProductChargeAmortizationStepDef extends AbstractStepDef {
 
     @When("Admin creates a loan product with the following charge amortization settings:")
     public void createLoanProduct(final DataTable table) {
-        final PostLoanProductsRequest request = productRequest(table.asMaps().get(0));
+        final PostLoanProductsRequest request = productRequest(table.asMaps().getFirst());
         final Long productId = ok(() -> fineractClient.loanProducts().createLoanProduct(request)).getResourceId();
         testContext().set(PRODUCT_ID, productId);
+        testContext().set(CUMULATIVE_PRODUCT, "CUMULATIVE".equals(cell(table.asMaps().getFirst(), LOAN_SCHEDULE_TYPE)));
     }
 
     @Then("Creating a loan product with the following charge amortization settings results an error:")
@@ -86,6 +90,25 @@ public class LoanProductChargeAmortizationStepDef extends AbstractStepDef {
         final Map<String, String> data = table.asMaps().get(0);
         final PutLoanProductsProductIdRequest request = updateRequest(data);
         assertFailure(fail(() -> fineractClient.loanProducts().updateLoanProduct(createdProductId(), request)), data);
+    }
+
+    @When("Admin updates the loan product attaching the charge without the currency code in the request")
+    public void attachChargeWithoutCurrencyCode() {
+        ok(() -> fineractClient.loanProducts().updateLoanProduct(createdProductId(), attachChargeOnlyRequest()));
+    }
+
+    @Then("Updating the loan product attaching the charge without the currency code in the request results an error:")
+    public void attachChargeWithoutCurrencyCodeFails(final DataTable table) {
+        final PutLoanProductsProductIdRequest request = attachChargeOnlyRequest();
+        assertFailure(fail(() -> fineractClient.loanProducts().updateLoanProduct(createdProductId(), request)), table.asMaps().get(0));
+    }
+
+    @Then("The loan product has the charge attached: {string}")
+    public void verifyChargeAttached(final String attached) {
+        final GetLoanProductsProductIdResponse product = ok(() -> fineractClient.loanProducts().retrieveOneLoanProduct(createdProductId()));
+        final boolean found = product.getCharges() != null
+                && product.getCharges().stream().anyMatch(charge -> createdChargeId().equals(charge.getId()));
+        assertThat(found).as("charge attached to the loan product").isEqualTo(Boolean.parseBoolean(attached));
     }
 
     @Then("The loan product has charge amortization {string} and the deferred income liability account mapped {string}")
@@ -115,11 +138,20 @@ public class LoanProductChargeAmortizationStepDef extends AbstractStepDef {
                 request.enableAccrualActivityPosting(null);
             }
         }
+        final String enableAccrualActivityPosting = cell(data, ENABLE_ACCRUAL_ACTIVITY_POSTING);
+        if (enableAccrualActivityPosting != null) {
+            request.enableAccrualActivityPosting(Boolean.valueOf(enableAccrualActivityPosting));
+        }
         final String enableChargeAmortization = cell(data, ENABLE_CHARGE_AMORTIZATION);
-        return request.enableChargeAmortization(enableChargeAmortization == null ? null : Boolean.valueOf(enableChargeAmortization)) //
+        request.enableChargeAmortization(enableChargeAmortization == null ? null : Boolean.valueOf(enableChargeAmortization)) //
                 .deferredIncomeLiabilityAccountId(deferredIncomeLiabilityAccountId(data)) //
                 .charges(Boolean.parseBoolean(cell(data, ATTACH_CHARGE)) ? List.of(new LoanProductChargeData().id(createdChargeId()))
                         : List.of());
+        if (Boolean.parseBoolean(cell(data, MULTI_DISBURSE))) {
+            // Expected tranches so TRANCHE_DISBURSEMENT charges are created per tranche at submit.
+            request.multiDisburseLoan(true).disallowExpectedDisbursements(false).maxTrancheCount(10);
+        }
+        return request;
     }
 
     private PutLoanProductsProductIdRequest updateRequest(final Map<String, String> data) {
@@ -138,6 +170,10 @@ public class LoanProductChargeAmortizationStepDef extends AbstractStepDef {
                     .charges(List.of(new LoanProductChargeData().id(createdChargeId())));
         }
         return request;
+    }
+
+    private PutLoanProductsProductIdRequest attachChargeOnlyRequest() {
+        return new PutLoanProductsProductIdRequest().locale(LOCALE_EN).charges(List.of(new LoanProductChargeData().id(createdChargeId())));
     }
 
     private Long deferredIncomeLiabilityAccountId(final Map<String, String> data) {

@@ -29,6 +29,7 @@ dependencies {
     implementation(project(path: ':fineract-command'))
     implementation(project(path: ':fineract-command-audit'))
     implementation(project(path: ':fineract-command-jdbc'))
+    implementation(project(path: ':fineract-command-idempotency'))
     implementation(project(path: ':fineract-validation'))
     implementation(project(path: ':fineract-accounting'))
     implementation(project(path: ':fineract-investor'))
@@ -186,6 +187,8 @@ dependencies {
         exclude group: 'com.sun.activation'
     }
 
+    // Tags http.server.requests with the JAX-RS uri template instead of UNKNOWN
+    runtimeOnly('org.glassfish.jersey.ext:jersey-micrometer')
     runtimeOnly('org.glassfish.jaxb:jaxb-runtime') {
         exclude group: 'com.sun.activation'
     }
@@ -219,6 +222,7 @@ dependencies {
             'io.cucumber:cucumber-java8',
             'io.cucumber:cucumber-junit-platform-engine',
             )
+    testImplementation(testFixtures(project(':fineract-querydsl')))
     testImplementation ('org.springframework.boot:spring-boot-starter-test') {
         exclude group: 'com.jayway.jsonpath', module: 'json-path'
         exclude group: 'org.junit.vintage', module: 'junit-vintage-engine'

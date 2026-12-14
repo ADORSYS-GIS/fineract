@@ -23,7 +23,7 @@ import static org.apache.fineract.cob.data.BusinessStepNameAndOrder.getBusinessS
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Set;
-import java.util.TreeMap;
+import java.util.SortedMap;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.Setter;
@@ -91,7 +91,13 @@ public abstract class AbstractCOBItemWriter<I extends AbstractPersistableCustom<
         if (accountIds.isEmpty()) {
             return;
         }
-        TreeMap<Long, String> businessStepMap = getBusinessStepMap(getBusinessSteps());
+        SortedMap<Long, String> businessStepMap = getBusinessStepMap(getBusinessSteps());
+        List<Long> ids = List.copyOf(accountIds.getItems());
+        try {
+            prefetch(ids);
+        } catch (RuntimeException e) {
+            throw chunkFailure(ids, e);
+        }
         for (Long accountId : accountIds) {
             try {
                 runBusinessSteps(businessStepMap, accountId);
@@ -99,7 +105,6 @@ public abstract class AbstractCOBItemWriter<I extends AbstractPersistableCustom<
                 throw new COBAccountFailedException(accountId, e);
             }
         }
-        List<Long> ids = List.copyOf(accountIds.getItems());
         try {
             // The accounts were loaded in this transaction and are managed, so flushing writes their changes; saving
             // them as well would only merge, and cascade the merge through every association of the account, to no
@@ -107,15 +112,24 @@ public abstract class AbstractCOBItemWriter<I extends AbstractPersistableCustom<
             repository.flush();
             lockingService.deleteByLoanIdInAndLockOwner(ids, getLockOwner());
         } catch (RuntimeException e) {
-            // A flush covers the whole chunk, so its failure belongs to one account only when the chunk has one.
-            if (ids.size() == 1) {
-                throw new COBAccountFailedException(ids.getFirst(), e);
-            }
-            throw e;
+            throw chunkFailure(ids, e);
         }
     }
 
-    private void runBusinessSteps(TreeMap<Long, String> businessStepMap, Long accountId) throws Exception {
+    /**
+     * Runs once per chunk, in the transaction the business steps run in, before they run. A subclass can load the
+     * accounts of the chunk here, together with what their business steps read, in a few queries for the whole chunk.
+     * Loading each account for its steps then finds it already managed and reads no row again.
+     */
+    protected void prefetch(List<Long> accountIds) {}
+
+    private RuntimeException chunkFailure(List<Long> ids, RuntimeException e) {
+        // A prefetch or flush covers the whole chunk, so its failure belongs to one account only when the chunk has
+        // one.
+        return ids.size() == 1 ? new COBAccountFailedException(ids.getFirst(), e) : e;
+    }
+
+    private void runBusinessSteps(SortedMap<Long, String> businessStepMap, Long accountId) throws Exception {
         I current = beforeBusinessSteps(load(accountId));
         I processed = cobBusinessStepService.run(businessStepMap, current);
         setLastRun(processed);

@@ -36,3 +36,4 @@ gradleExp/
 .java-version
 
 .windsurf/
+__pycache__/
