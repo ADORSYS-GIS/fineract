@@ -24,6 +24,7 @@ import static org.apache.fineract.portfolio.loanaccount.domain.LoanTransactionTy
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,10 +38,10 @@ import org.apache.fineract.infrastructure.jobs.exception.JobExecutionException;
 import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
 import org.apache.fineract.organisation.monetary.domain.Money;
 import org.apache.fineract.portfolio.loanaccount.data.CumulativeIncomeFromIncomePosting;
-import org.apache.fineract.portfolio.loanaccount.data.TransactionPortionsForForeclosure;
 import org.apache.fineract.portfolio.loanaccount.domain.Loan;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanCharge;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanChargePaidBy;
+import org.apache.fineract.portfolio.loanaccount.domain.LoanForeclosureNonAmortizedFeeHelper;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanRepaymentScheduleInstallment;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanTransaction;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanTransactionRepository;
@@ -64,6 +65,7 @@ public class LoanAccrualsProcessingServiceImpl implements LoanAccrualsProcessing
     private final LoanPeriodicAccrualService loanPeriodicAccrualService;
     private final LoanAccrualReprocessingService loanAccrualReprocessingService;
     private final LoanIncomePostingService loanIncomePostingService;
+    private final LoanForeclosureDetailService loanForeclosureDetailService;
 
     /**
      * method calculates accruals for loan on loan closure
@@ -89,17 +91,21 @@ public class LoanAccrualsProcessingServiceImpl implements LoanAccrualsProcessing
     @Override
     public void processAccrualsOnLoanForeClosure(@NonNull Loan loan, @NonNull LocalDate foreClosureDate,
             @NonNull List<LoanTransaction> newAccrualTransactions) {
-        // TODO implement progressive accrual case
         if (loan.isPeriodicAccrualAccountingEnabledOnLoanProduct()
                 && (loan.getAccruedTill() == null || !DateUtils.isEqual(foreClosureDate, loan.getAccruedTill()))) {
-            final LoanRepaymentScheduleInstallment foreCloseDetail = loanBalanceService.fetchLoanForeclosureDetail(loan, foreClosureDate);
+            final LoanRepaymentScheduleInstallment foreCloseDetail = loanForeclosureDetailService.fetchForeclosureDetail(loan,
+                    foreClosureDate);
             MonetaryCurrency currency = loan.getCurrency();
             loanAccrualTransactionService.reverseTransactionsAfter(loan, ACCRUAL_TYPES, foreClosureDate, false);
 
             final Map<String, Money> incomeDetails = determineReceivableIncomeForeClosure(loan, foreClosureDate);
 
             final Money interestPortion = foreCloseDetail.getInterestCharged(currency).minus(incomeDetails.get(Loan.INTEREST));
-            final Money feePortion = foreCloseDetail.getFeeChargesCharged(currency).minus(incomeDetails.get(Loan.FEE));
+            // Foreclosure fee Accrual = detail fee minus amortized fees in that detail minus fee receivable. Repayment
+            // still collects amortized fees; their income is recognized via deferred-charge amortization, not here.
+            final Money feePortion = foreCloseDetail.getFeeChargesCharged(currency)
+                    .minus(LoanForeclosureNonAmortizedFeeHelper.amortizedFeesIncludedInForeclosureDetail(loan, foreClosureDate, currency))
+                    .minus(incomeDetails.get(Loan.FEE));
             final Money penaltyPortion = foreCloseDetail.getPenaltyChargesCharged(currency).minus(incomeDetails.get(Loan.PENALTIES));
             final Money total = interestPortion.plus(feePortion).plus(penaltyPortion);
 
@@ -176,7 +182,7 @@ public class LoanAccrualsProcessingServiceImpl implements LoanAccrualsProcessing
                     .findLastNonReversedTransactionDateByLoanAndTypes(loan, ACCRUAL_TYPES) //
                     .orElse(loan.getDisbursementDate());
 
-            HashMap<String, Object> feeDetails = new HashMap<>();
+            Map<String, Object> feeDetails = new HashMap<>();
             loanAccrualTransactionService.determineFeeDetails(loan, lastAccruedDate, closedDate, feeDetails);
             if (isExternalIdAutoGenerationEnabled) {
                 externalId = ExternalId.generate();
@@ -196,25 +202,26 @@ public class LoanAccrualsProcessingServiceImpl implements LoanAccrualsProcessing
         Money receivableFee = Money.zero(currency);
         Money receivablePenalty = Money.zero(currency);
 
-        final List<TransactionPortionsForForeclosure> transactionPortions = loanTransactionRepository
-                .findTransactionDataForForeclosureIncome(loan, tillDate);
+        // Fee receivable ignores amortized fee payments (Accrual never booked those fees). Interest and penalty:
+        // Accrual increases receivable; Repayment, Charge Payment and Accrual Adjustment decrease it; floor after each
+        // step.
+        final List<LoanTransaction> transactions = loan.getLoanTransactions().stream()
+                .filter(transaction -> !transaction.isReversed() && !DateUtils.isAfter(transaction.getTransactionDate(), tillDate)
+                        && !transaction.isDisbursement() && !transaction.isRepaymentAtDisbursement())
+                .sorted(Comparator.comparing(LoanTransaction::getTransactionDate).thenComparing(LoanTransaction::getId,
+                        Comparator.nullsLast(Long::compareTo)))
+                .toList();
 
-        for (TransactionPortionsForForeclosure transactionPortion : transactionPortions) {
-            LoanTransactionType transactionType = transactionPortion.getTransactionType();
-            BigDecimal interestPortion = transactionPortion.getInterestPortion();
-            BigDecimal feePortion = transactionPortion.getFeeChargesPortion();
-            BigDecimal penaltyPortion = transactionPortion.getPenaltyChargesPortion();
-
-            if (transactionType.isAccrual()) {
-                receivableInterest = receivableInterest.plus(Money.of(currency, interestPortion));
-                receivableFee = receivableFee.plus(Money.of(currency, feePortion));
-                receivablePenalty = receivablePenalty.plus(Money.of(currency, penaltyPortion));
-            } else if (transactionType.isRepayment() || transactionType.isChargePayment() || transactionType.isAccrualAdjustment()) {
-                receivableInterest = receivableInterest.minus(Money.of(currency, interestPortion));
-                receivableFee = receivableFee.minus(Money.of(currency, feePortion));
-                receivablePenalty = receivablePenalty.minus(Money.of(currency, penaltyPortion));
+        for (final LoanTransaction transaction : transactions) {
+            if (transaction.isAccrual()) {
+                receivableInterest = receivableInterest.plus(transaction.getInterestPortion(currency));
+                receivableFee = receivableFee.plus(LoanForeclosureNonAmortizedFeeHelper.nonAmortizedFeePortion(transaction, currency));
+                receivablePenalty = receivablePenalty.plus(transaction.getPenaltyChargesPortion(currency));
+            } else if (transaction.isRepayment() || transaction.isChargePayment() || transaction.isAccrualAdjustment()) {
+                receivableInterest = receivableInterest.minus(transaction.getInterestPortion(currency));
+                receivableFee = receivableFee.minus(LoanForeclosureNonAmortizedFeeHelper.nonAmortizedFeePortion(transaction, currency));
+                receivablePenalty = receivablePenalty.minus(transaction.getPenaltyChargesPortion(currency));
             }
-
             if (receivableInterest.isLessThanZero()) {
                 receivableInterest = receivableInterest.zero();
             }
@@ -235,20 +242,18 @@ public class LoanAccrualsProcessingServiceImpl implements LoanAccrualsProcessing
         ExternalId accrualExternalId = externalIdFactory.create();
         LoanTransaction accrualTransaction = LoanTransaction.accrueTransaction(loan, loan.getOffice(), foreClosureDate, total.getAmount(),
                 interestPortion.getAmount(), feePortion.getAmount(), penaltyPortion.getAmount(), accrualExternalId);
-        LocalDate fromDate = loan.getDisbursementDate();
-        if (loan.getAccruedTill() != null) {
-            fromDate = loan.getAccruedTill();
-        }
         newAccrualTransactions.add(accrualTransaction);
+        // PaidBy only on the Accrual (cascaded when it is saved). Do not add to LoanCharge.loanChargePaidBySet while
+        // the Accrual is still transient — progressive foreclosure updates charges before newTransactions are
+        // persisted, and that flush would try to cascade-persist the unsaved LoanTransaction.
         Set<LoanChargePaidBy> accrualCharges = accrualTransaction.getLoanChargesPaid();
-        for (LoanCharge loanCharge : loan.getActiveCharges()) {
-            boolean isDue = loanCharge.isDueInPeriod(fromDate, foreClosureDate, DateUtils.isEqual(fromDate, loan.getDisbursementDate()));
-            if (loanCharge.isActive() && !loanCharge.isPaid() && (isDue || loanCharge.isInstalmentFee())) {
-                final LoanChargePaidBy loanChargePaidBy = new LoanChargePaidBy(accrualTransaction, loanCharge,
-                        loanCharge.getAmountOutstanding(currency).getAmount(), null);
-                accrualCharges.add(loanChargePaidBy);
-                loanCharge.getLoanChargePaidBySet().add(loanChargePaidBy);
+        for (final LoanCharge loanCharge : loan.getActiveCharges()) {
+            final Money paidByAmount = LoanForeclosureNonAmortizedFeeHelper.foreclosureAccrualPaidByAmount(loan, loanCharge,
+                    foreClosureDate, currency);
+            if (!paidByAmount.isGreaterThanZero()) {
+                continue;
             }
+            accrualCharges.add(new LoanChargePaidBy(accrualTransaction, loanCharge, paidByAmount.getAmount(), null));
         }
     }
 

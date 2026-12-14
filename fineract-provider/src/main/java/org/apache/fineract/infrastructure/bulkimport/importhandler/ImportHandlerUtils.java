@@ -18,17 +18,22 @@
  */
 package org.apache.fineract.infrastructure.bulkimport.importhandler;
 
-import com.google.common.base.Splitter;
+import java.math.BigDecimal;
+import java.math.MathContext;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.fineract.infrastructure.bulkimport.constants.TemplatePopulateImportConstants;
+import org.apache.fineract.infrastructure.bulkimport.data.Count;
+import org.apache.fineract.infrastructure.bulkimport.data.GlobalEntityType;
 import org.apache.fineract.infrastructure.core.data.ApiParameterError;
 import org.apache.fineract.infrastructure.core.data.EnumOptionData;
 import org.apache.fineract.infrastructure.core.exception.AbstractPlatformException;
@@ -58,6 +63,7 @@ public final class ImportHandlerUtils {
     private static final String NOT_A_NUMBER = " must be a number";
     private static final String ROW_VALUE_MISSING = "A value in this row is missing or invalid";
     private static final String ROW_NUMBER_INVALID = "A number in this row is empty or not a number";
+    private static final Pattern WHOLE_NUMBER_WITH_EMPTY_DECIMAL = Pattern.compile("-?\\d+\\.0");
 
     private ImportHandlerUtils() {
 
@@ -69,6 +75,56 @@ public final class ImportHandlerUtils {
         errorCount.incrementAndGet();
         String errorMessage = getErrorMessage(re);
         writeErrorMessage(sheet, rowIndex, errorMessage, statusCol);
+    }
+
+    /**
+     * Marks every unimported row in {@code sheet} as failed with {@code authorizationMessage} without reading or
+     * mapping row cells. Rows are counted the same way as the import itself ({@link BulkImportTemplateLayout}), so the
+     * reported error count matches the Total Records of the import report.
+     */
+    public static Count rejectUnauthorizedRows(final Sheet sheet, final int statusCol, final String authorizationMessage,
+            final GlobalEntityType entityType) {
+        final int noOfEntries = BulkImportTemplateLayout.of(entityType).countRows(sheet);
+        int errorCount = 0;
+        for (int rowIndex = 1; rowIndex <= noOfEntries; rowIndex++) {
+            final Row row = sheet.getRow(rowIndex);
+            if (isNotImported(row, statusCol)) {
+                errorCount++;
+                writeErrorMessage(sheet, rowIndex, authorizationMessage, statusCol);
+            }
+        }
+        sheet.setColumnWidth(statusCol, TemplatePopulateImportConstants.SMALL_COL_SIZE);
+        final Row headerRow = sheet.getRow(TemplatePopulateImportConstants.ROWHEADER_INDEX);
+        if (headerRow != null) {
+            writeString(statusCol, headerRow, TemplatePopulateImportConstants.STATUS_COL_REPORT_HEADER);
+        }
+        return Count.instance(0, errorCount);
+    }
+
+    /**
+     * Like {@link #rejectUnauthorizedRows(Sheet, int, String, GlobalEntityType)}, for the templates that write the
+     * progress of a row to {@code statusCol} and its error to {@code failureCol} (groups and centers). A row whose
+     * entity an earlier run already created ({@value TemplatePopulateImportConstants#STATUS_MEETING_FAILED}) keeps that
+     * status, so a later run by a user with the permission does not create the entity again.
+     */
+    public static Count rejectUnauthorizedRows(final Sheet sheet, final int statusCol, final int failureCol,
+            final String authorizationMessage, final GlobalEntityType entityType) {
+        final int noOfEntries = BulkImportTemplateLayout.of(entityType).countRows(sheet);
+        int errorCount = 0;
+        for (int rowIndex = 1; rowIndex <= noOfEntries; rowIndex++) {
+            final Row row = sheet.getRow(rowIndex);
+            if (isNotImported(row, statusCol)) {
+                errorCount++;
+                final String status = TemplatePopulateImportConstants.STATUS_MEETING_FAILED.equals(readAsString(statusCol, row))
+                        ? TemplatePopulateImportConstants.STATUS_MEETING_FAILED
+                        : TemplatePopulateImportConstants.STATUS_CREATION_FAILED;
+                final Cell statusCell = row.createCell(statusCol);
+                statusCell.setCellValue(status);
+                statusCell.setCellStyle(getCellStyle(sheet.getWorkbook(), IndexedColors.RED));
+                row.createCell(failureCol).setCellValue(authorizationMessage);
+            }
+        }
+        return Count.instance(0, errorCount);
     }
 
     public static Integer getNumberOfRows(Sheet sheet, int primaryColumn) {
@@ -88,6 +144,28 @@ public final class ImportHandlerUtils {
             noOfEntries++;
         }
         return noOfEntries;
+    }
+
+    public static Integer getNumberOfRows(Sheet sheet, List<Integer> columns) {
+        int noOfEntries = 0;
+        int maxRows = sheet.getLastRowNum();
+        while (noOfEntries < maxRows) {
+            Row row = sheet.getRow(noOfEntries + 1);
+            if (row == null || isBlankRow(row, columns)) {
+                break;
+            }
+            noOfEntries++;
+        }
+        return noOfEntries;
+    }
+
+    private static boolean isBlankRow(Row row, List<Integer> columns) {
+        for (int column : columns) {
+            if (!isBlankCell(row, column)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static boolean isNotImported(Row row, int statusColumn) {
@@ -215,6 +293,28 @@ public final class ImportHandlerUtils {
         return Long.parseLong(id);
     }
 
+    private static final MathContext EXCEL_PRECISION = new MathContext(15);
+
+    public static String amountDigitsError(final BigDecimal amount, final Integer currencyDigits) {
+        if (amount != null && currencyDigits != null && amount.round(EXCEL_PRECISION).stripTrailingZeros().scale() > currencyDigits) {
+            return "Amount has more decimal places than the currency allows (" + currencyDigits + ")";
+        }
+        return null;
+    }
+
+    public static void requireAmountWithinCurrencyDigits(final BigDecimal amount, final Integer currencyDigits) {
+        final String error = amountDigitsError(amount, currencyDigits);
+        if (error != null) {
+            throw new IllegalArgumentException(error);
+        }
+    }
+
+    public static void requireSubmittedOnNotAfterActivation(final LocalDate submittedOn, final LocalDate activationDate) {
+        if (submittedOn != null && activationDate != null && DateUtils.isAfter(submittedOn, activationDate)) {
+            throw new IllegalArgumentException("Submitted On date cannot be after the Activation date");
+        }
+    }
+
     public static Long requireLookupId(Long id, String label, String name) {
         if (id == null || id <= 0) {
             throw new IllegalArgumentException(name == null ? label + " is mandatory" : label + " '" + name + "' not found");
@@ -237,7 +337,7 @@ public final class ImportHandlerUtils {
                         if (value.getCellType() == CellType.BLANK) {
                             return null;
                         } else if (value.getCellType() == CellType.STRING) {
-                            String res = trimEmptyDecimalPortion(value.getStringValue());
+                            String res = trimEmptyDecimalPortion(value.getStringValue().trim());
                             return StringUtils.isNotEmpty(res) ? res.trim() : null;
                         } else if (value.getCellType() == CellType.NUMERIC) {
                             return ((Double) value.getNumberValue()).intValue() + "";
@@ -275,8 +375,8 @@ public final class ImportHandlerUtils {
     }
 
     public static String trimEmptyDecimalPortion(String result) {
-        if (result != null && result.endsWith(".0")) {
-            return Splitter.on("\\.").split(result).iterator().next();
+        if (result != null && WHOLE_NUMBER_WITH_EMPTY_DECIMAL.matcher(result).matches()) {
+            return result.substring(0, result.length() - 2);
         } else {
             return result;
         }
@@ -335,6 +435,55 @@ public final class ImportHandlerUtils {
         }
         throw new IllegalArgumentException("Unable to parse date '" + trimmed + "' at row " + (rowNum + 1) + ", column " + (colIndex + 1)
                 + (StringUtils.isNotBlank(dateFormat) ? " (expected format: " + dateFormat + ")" : ""));
+    }
+
+    public static void requireColumns(Row row, MandatoryColumn... columns) {
+        String error = missingColumnsError(row, columns);
+        if (error != null) {
+            throw new IllegalArgumentException(error);
+        }
+    }
+
+    public static String missingColumnsError(Row row, MandatoryColumn... columns) {
+        List<String> missing = new ArrayList<>();
+        for (MandatoryColumn column : columns) {
+            if (isBlankCell(row, column.index())) {
+                missing.add(column.label() + " is mandatory");
+            }
+        }
+        return missing.isEmpty() ? null : String.join(", ", missing);
+    }
+
+    public record MandatoryColumn(int index, String label) {
+    }
+
+    public static boolean readAsMandatoryBoolean(int colIndex, Row row, String label) {
+        if (isBlankCell(row, colIndex)) {
+            throw new IllegalArgumentException(label + " is mandatory");
+        }
+        Cell c = row.getCell(colIndex);
+        if (c.getCellType() == CellType.BOOLEAN) {
+            return c.getBooleanCellValue();
+        }
+        String value = null;
+        if (c.getCellType() == CellType.STRING) {
+            value = c.getStringCellValue().trim();
+        } else if (c.getCellType() == CellType.FORMULA) {
+            value = readAsString(colIndex, row);
+        }
+        if ("TRUE".equalsIgnoreCase(value)) {
+            return true;
+        }
+        if ("FALSE".equalsIgnoreCase(value)) {
+            return false;
+        }
+        throw new IllegalArgumentException(label + " must be TRUE or FALSE");
+    }
+
+    private static boolean isBlankCell(Row row, int colIndex) {
+        Cell c = row.getCell(colIndex);
+        return c == null || c.getCellType() == CellType.BLANK
+                || (c.getCellType() == CellType.STRING && StringUtils.isBlank(c.getStringCellValue()));
     }
 
     public static Boolean readAsBoolean(int colIndex, Row row) {
@@ -536,11 +685,9 @@ public final class ImportHandlerUtils {
     public static String getErrorMessage(RuntimeException re) {
         if (re instanceof PlatformApiDataValidationException validationException && !validationException.getErrors().isEmpty()) {
             return getDefaultUserMessages(validationException.getErrors());
-        } else if (re instanceof AbstractPlatformException) {
-            AbstractPlatformException abstractPlatformException = (AbstractPlatformException) re;
+        } else if (re instanceof AbstractPlatformException abstractPlatformException) {
             return abstractPlatformException.getDefaultUserMessage();
-        } else if (re instanceof UnsupportedParameterException) {
-            UnsupportedParameterException unsupportedParameterException = (UnsupportedParameterException) re;
+        } else if (re instanceof UnsupportedParameterException unsupportedParameterException) {
             return getErrorList(unsupportedParameterException.getUnsupportedParameters());
         } else if (re instanceof NullPointerException) {
             return ROW_VALUE_MISSING;

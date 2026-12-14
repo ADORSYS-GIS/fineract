@@ -40,6 +40,7 @@ import org.apache.fineract.infrastructure.campaigns.email.domain.EmailMessageRep
 import org.apache.fineract.infrastructure.campaigns.email.domain.EmailMessageStatusType;
 import org.apache.fineract.infrastructure.campaigns.email.domain.ScheduledEmailAttachmentFileFormat;
 import org.apache.fineract.infrastructure.campaigns.email.service.EmailMessageJobEmailService;
+import org.apache.fineract.infrastructure.campaigns.jobs.ReportOutputFiles;
 import org.apache.fineract.infrastructure.core.config.FineractProperties;
 import org.apache.fineract.infrastructure.core.exception.PlatformDataIntegrityException;
 import org.apache.fineract.infrastructure.dataqueries.domain.Report;
@@ -88,12 +89,12 @@ public class ExecuteEmailTasklet implements Tasklet {
                             .contains(emailAttachmentFileFormat.getId())) {
                         final Report stretchyReport = emailCampaign.getStretchyReport();
                         final String reportName = (stretchyReport != null) ? stretchyReport.getReportName() : null;
-                        final HashMap<String, String> reportStretchyParams = reportMailingJobValidator
+                        final Map<String, String> reportStretchyParams = reportMailingJobValidator
                                 .validateStretchyReportParamMap(emailCampaign.getStretchyReportParamMap());
                         if (reportStretchyParams.containsKey("selectLoan") || reportStretchyParams.containsKey("loanId")) {
                             if (emailMessage.getClient() != null) {
                                 final List<Loan> loans = loanRepository.findLoanByClientId(emailMessage.getClient().getId());
-                                HashMap<String, String> reportParams = replaceStretchyParamsWithActualClientParams(reportStretchyParams,
+                                Map<String, String> reportParams = replaceStretchyParamsWithActualClientParams(reportStretchyParams,
                                         emailMessage.getClient());
                                 for (final Loan loan : loans) {
                                     if (loan.isOpen()) {
@@ -116,7 +117,7 @@ public class ExecuteEmailTasklet implements Tasklet {
                             if (emailMessage.getClient() != null) {
                                 final List<SavingsAccount> savingsAccounts = savingsAccountRepository
                                         .findSavingAccountByClientId(emailMessage.getClient().getId());
-                                HashMap<String, String> reportParams = replaceStretchyParamsWithActualClientParams(reportStretchyParams,
+                                Map<String, String> reportParams = replaceStretchyParamsWithActualClientParams(reportStretchyParams,
                                         emailMessage.getClient());
                                 for (final SavingsAccount savingsAccount : savingsAccounts) {
                                     if (savingsAccount.isActive()) {
@@ -133,7 +134,7 @@ public class ExecuteEmailTasklet implements Tasklet {
                             }
                         } else {
                             if (emailMessage.getClient() != null) {
-                                HashMap<String, String> reportParams = replaceStretchyParamsWithActualClientParams(reportStretchyParams,
+                                Map<String, String> reportParams = replaceStretchyParamsWithActualClientParams(reportStretchyParams,
                                         emailMessage.getClient());
                                 File file = generateAttachments(emailCampaign, emailAttachmentFileFormat, reportParams, reportName,
                                         errorLog);
@@ -173,9 +174,8 @@ public class ExecuteEmailTasklet implements Tasklet {
         return isValid;
     }
 
-    private HashMap<String, String> replaceStretchyParamsWithActualClientParams(final HashMap<String, String> stretchyParams,
-            final Client client) {
-        HashMap<String, String> actualParams = new HashMap<>();
+    private Map<String, String> replaceStretchyParamsWithActualClientParams(final Map<String, String> stretchyParams, final Client client) {
+        Map<String, String> actualParams = new HashMap<>();
         for (Map.Entry<String, String> entry : stretchyParams.entrySet()) {
             switch (entry.getKey()) {
                 case "selectOffice":
@@ -210,22 +210,20 @@ public class ExecuteEmailTasklet implements Tasklet {
             final ByteArrayOutputStream byteArrayOutputStream = readReportingService.generatePentahoReportAsOutputStream(reportName,
                     emailAttachmentFileFormat.getValue(), reportParams, null, emailCampaign.getApprovedBy(), errorLog);
             final Path fileLocation = Path.of(fineractProperties.getContent().getFilesystem().getRootFolder());
-            final Path fileNameWithoutExtension = fileLocation.resolve(reportName);
+            final Path fileName = ReportOutputFiles.resolve(fileLocation, reportName, emailAttachmentFileFormat.getValue());
             if (!Files.isDirectory(fileLocation)) {
                 Files.createDirectories(fileLocation);
             }
             if (byteArrayOutputStream.size() == 0) {
                 errorLog.append("Pentaho report processing failed, empty output stream created");
             } else if (errorLog.length() == 0 && (byteArrayOutputStream.size() > 0)) {
-                final Path fileName = fileNameWithoutExtension.resolveSibling(reportName + "." + emailAttachmentFileFormat.getValue());
-
                 final File file = fileName.toFile();
                 try (var outputStream = Files.newOutputStream(fileName)) {
                     byteArrayOutputStream.writeTo(outputStream);
                 }
                 return file;
             }
-        } catch (IOException | PlatformDataIntegrityException e) {
+        } catch (IOException | IllegalArgumentException | PlatformDataIntegrityException e) {
             errorLog.append("The ReportMailingJobWritePlatformServiceImpl.executeReportMailingJobs threw an IOException " + "exception: ")
                     .append(e.getMessage()).append(" ---------- ");
         }

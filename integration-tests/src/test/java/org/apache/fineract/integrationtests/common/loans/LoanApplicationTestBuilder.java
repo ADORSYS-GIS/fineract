@@ -68,17 +68,18 @@ public class LoanApplicationTestBuilder {
     private String graceOnPrincipalPayment = null;
     private String graceOnInterestPayment = null;
     @SuppressWarnings("rawtypes")
-    private List<HashMap> disbursementData = null;
+    private List<Map> disbursementData = null;
     @SuppressWarnings("rawtypes")
-    private List<HashMap> charges = new ArrayList<>();
-    private List<HashMap> collaterals = new ArrayList<>();
+    private List<Map> charges = new ArrayList<>();
+    @SuppressWarnings("rawtypes")
+    private List<Map> collaterals = new ArrayList<>();
     private String repaymentsStartingFromDate = null;
     private String isParentAccount = null;
     private String totalLoan = "0";
 
     private String calendarId;
     private boolean syncDisbursementWithMeeting = false;
-    private List<HashMap<String, Object>> datatables = null;
+    private List<Map<String, Object>> datatables = null;
     private List<Map<String, Object>> approvalFormData = null;
     private String fixedPrincipalPercentagePerInstallment;
     private String interestChargedFromDate;
@@ -142,7 +143,7 @@ public class LoanApplicationTestBuilder {
         return approvalFormData;
     }
 
-    private String build(final HashMap<String, Object> map, final String loanProductId, final String savingsID) {
+    private String build(final Map<String, Object> map, final String loanProductId, final String savingsID) {
         map.put("dateFormat", "dd MMMM yyyy");
         map.put("locale", "en_GB");
         map.put("productId", loanProductId);
@@ -338,12 +339,14 @@ public class LoanApplicationTestBuilder {
         return this;
     }
 
-    public LoanApplicationTestBuilder withCharges(final List<HashMap> charges) {
+    @SuppressWarnings("rawtypes")
+    public LoanApplicationTestBuilder withCharges(final List<Map> charges) {
         this.charges = charges;
         return this;
     }
 
-    public LoanApplicationTestBuilder withCollaterals(final List<HashMap> collaterals) {
+    @SuppressWarnings("rawtypes")
+    public LoanApplicationTestBuilder withCollaterals(final List<Map> collaterals) {
         this.collaterals = collaterals;
         return this;
     }
@@ -358,7 +361,8 @@ public class LoanApplicationTestBuilder {
         return this;
     }
 
-    public LoanApplicationTestBuilder withTranches(final List<HashMap> disbursementData) {
+    @SuppressWarnings("rawtypes")
+    public LoanApplicationTestBuilder withTranches(final List<Map> disbursementData) {
         this.disbursementData = disbursementData;
         return this;
     }
@@ -394,7 +398,6 @@ public class LoanApplicationTestBuilder {
      *
      * @param calendarId
      *            the id of the calender record of the group meeting from m_calendar table
-     * @return
      */
     public LoanApplicationTestBuilder withCalendarID(String calendarId) {
         this.calendarId = calendarId;
@@ -404,8 +407,6 @@ public class LoanApplicationTestBuilder {
     /**
      * This indicator is used mainly for jlg loans when we want to sync disbursement with the group meetings (it seems
      * that if we do use this parameter we should also use calendarID to sync repayment with group meetings)
-     *
-     * @return
      */
     public LoanApplicationTestBuilder withSyncDisbursementWithMeetin() {
         this.syncDisbursementWithMeeting = true;

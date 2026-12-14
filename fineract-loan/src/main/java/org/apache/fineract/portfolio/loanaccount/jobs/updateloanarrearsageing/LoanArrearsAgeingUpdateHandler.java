@@ -19,35 +19,41 @@
 package org.apache.fineract.portfolio.loanaccount.jobs.updateloanarrearsageing;
 
 import com.querydsl.core.Tuple;
+import com.querydsl.core.types.Predicate;
+import com.querydsl.core.types.dsl.DateTemplate;
+import com.querydsl.core.types.dsl.Expressions;
+import com.querydsl.core.types.dsl.NumberExpression;
+import com.querydsl.sql.SQLExpressions;
 import com.querydsl.sql.SQLQueryFactory;
+import com.querydsl.sql.dml.SQLInsertClause;
 import java.math.BigDecimal;
-import java.sql.ResultSet;
-import java.sql.SQLException;
+import java.sql.Date;
 import java.sql.Types;
-import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.fineract.infrastructure.core.domain.JdbcSupport;
 import org.apache.fineract.infrastructure.core.service.database.DatabaseSpecificSQLGenerator;
+import org.apache.fineract.portfolio.loanaccount.domain.LoanStatus;
 import org.apache.fineract.portfolio.loanaccount.loanschedule.data.LoanSchedulePeriodData;
 import org.apache.fineract.portfolio.loanaccount.service.LoanArrearsAgingService;
 import org.apache.fineract.query.QMLoan;
-import org.springframework.dao.DataAccessException;
+import org.apache.fineract.query.QMLoanArrearsAging;
+import org.apache.fineract.query.QMLoanRepaymentSchedule;
+import org.apache.fineract.query.QMLoanRepaymentScheduleHistory;
+import org.apache.fineract.query.QMProductLoanRecalculationDetails;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.ResultSetExtractor;
-import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
-import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 import org.springframework.stereotype.Component;
 
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class LoanArrearsAgeingUpdateHandler {
+
+    private static final QMLoanArrearsAging AGEING = QMLoanArrearsAging.mLoanArrearsAging;
 
     private final JdbcTemplate jdbcTemplate;
     private final DatabaseSpecificSQLGenerator sqlGenerator;
@@ -67,88 +73,69 @@ public class LoanArrearsAgeingUpdateHandler {
 
     public void updateLoanArrearsAgeingDetailsForAllLoans() {
         truncateLoanArrearsAgingDetails();
-        String insertSQLStatement = buildQueryForInsertAgeingDetails(true);
-        List<String> insertStatements = updateLoanArrearsAgeingDetailsWithOriginalScheduleForAllLoans();
-        insertStatements.add(0, insertSQLStatement);
-        final int[] records = this.jdbcTemplate.batchUpdate(insertStatements.toArray(new String[0]));
-        if (log.isDebugEnabled()) {
-            int result = 0;
-            for (int record : records) {
-                result += record;
-            }
-            log.debug("Records affected by updateLoanArrearsAgeingDetails: {}", result);
-        }
+        final SQLInsertClause insert = ageingInsert(null);
+        insert.setUseLiterals(true);
+        final String insertSql = insert.getSQL().getFirst().getSQL();
+        final List<String> statements = updateLoanArrearsAgeingDetailsWithOriginalScheduleForAllLoans();
+        statements.addFirst(insertSql);
+        logUpdatedRecords(jdbcTemplate.batchUpdate(statements.toArray(new String[0])));
     }
 
-    public void updateLoanArrearsAgeingDetails(List<Long> loanIdsForUpdate) {
-
+    public void updateLoanArrearsAgeingDetails(final List<Long> loanIdsForUpdate) {
         deleteLoanArrearsAgingDetails(loanIdsForUpdate);
-        String insertSQLStatement = buildQueryForInsertAgeingDetails(false);
-        List<Object[]> batch = new ArrayList<Object[]>();
-        if (!loanIdsForUpdate.isEmpty()) {
-            for (Long loanId : loanIdsForUpdate) {
-                Object[] values = new Object[] { loanId };
-                batch.add(values);
-            }
-        }
-        final int[] recordsUpdatedWithoutOriginalSchedule = this.jdbcTemplate.batchUpdate(insertSQLStatement, batch);
-        int[] recordsUpdatedWithOriginalSchedule = new int[0];
-        List<String> insertStatements = updateLoanArrearsAgeingDetailsWithOriginalSchedule(loanIdsForUpdate);
-        if (!insertStatements.isEmpty()) {
-            recordsUpdatedWithOriginalSchedule = this.jdbcTemplate.batchUpdate(insertStatements.toArray(new String[0]));
+        final SQLInsertClause insert = ageingInsert(QMLoan.mLoan.id.eq(Expressions.numberTemplate(Long.class, "?")));
+        insert.setUseLiterals(true);
+        final List<Object[]> batch = loanIdsForUpdate.stream().map(loanId -> new Object[] { loanId }).toList();
+        final int[] inserted = jdbcTemplate.batchUpdate(insert.getSQL().getFirst().getSQL(), batch);
 
-        }
-        if (log.isDebugEnabled()) {
-            int result = 0;
-            for (int recordWithoutOriginalSchedule : recordsUpdatedWithoutOriginalSchedule) {
-                result += recordWithoutOriginalSchedule;
-            }
-            if (recordsUpdatedWithOriginalSchedule.length > 0) {
-                for (int recordWithOriginalSchedule : recordsUpdatedWithOriginalSchedule) {
-                    result += recordWithOriginalSchedule;
-                }
-            }
-            log.debug("Records affected by updateLoanArrearsAgeingDetails: {}", result);
-        }
-
+        final List<String> originalScheduleStatements = updateLoanArrearsAgeingDetailsWithOriginalSchedule(loanIdsForUpdate);
+        final int[] originalScheduleCounts = originalScheduleStatements.isEmpty() ? new int[0]
+                : jdbcTemplate.batchUpdate(originalScheduleStatements.toArray(new String[0]));
+        logUpdatedRecords(inserted, originalScheduleCounts);
     }
 
-    private String buildQueryForInsertAgeingDetails(boolean isForAllLoans) {
-        final StringBuilder insertSqlStatementBuilder = new StringBuilder(900);
-        final String principalOverdueCalculationSql = "SUM(COALESCE(mr.principal_amount, 0) - coalesce(mr.principal_completed_derived, 0) - coalesce(mr.principal_writtenoff_derived, 0))";
-        final String interestOverdueCalculationSql = "SUM(COALESCE(mr.interest_amount, 0) - coalesce(mr.interest_writtenoff_derived, 0) - coalesce(mr.interest_waived_derived, 0) - "
-                + "coalesce(mr.interest_completed_derived, 0))";
-        final String feeChargesOverdueCalculationSql = "SUM(COALESCE(mr.fee_charges_amount, 0) - coalesce(mr.fee_charges_writtenoff_derived, 0) - "
-                + "coalesce(mr.fee_charges_waived_derived, 0) - coalesce(mr.fee_charges_completed_derived, 0))";
-        final String penaltyChargesOverdueCalculationSql = "SUM(COALESCE(mr.penalty_charges_amount, 0) - coalesce(mr.penalty_charges_writtenoff_derived, 0) - "
-                + "coalesce(mr.penalty_charges_waived_derived, 0) - coalesce(mr.penalty_charges_completed_derived, 0))";
-
-        insertSqlStatementBuilder.append(
-                "INSERT INTO m_loan_arrears_aging(loan_id,principal_overdue_derived,interest_overdue_derived,fee_charges_overdue_derived,penalty_charges_overdue_derived,total_overdue_derived,overdue_since_date_derived)");
-        insertSqlStatementBuilder.append("select ml.id as loanId,");
-        insertSqlStatementBuilder.append(principalOverdueCalculationSql + " as principal_overdue_derived,");
-        insertSqlStatementBuilder.append(interestOverdueCalculationSql + " as interest_overdue_derived,");
-        insertSqlStatementBuilder.append(feeChargesOverdueCalculationSql + " as fee_charges_overdue_derived,");
-        insertSqlStatementBuilder.append(penaltyChargesOverdueCalculationSql + " as penalty_charges_overdue_derived,");
-        insertSqlStatementBuilder.append(principalOverdueCalculationSql + "+" + interestOverdueCalculationSql + "+");
-        insertSqlStatementBuilder
-                .append(feeChargesOverdueCalculationSql + "+" + penaltyChargesOverdueCalculationSql + " as total_overdue_derived,");
-        insertSqlStatementBuilder.append("MIN(mr.duedate) as overdue_since_date_derived ");
-        insertSqlStatementBuilder.append(" FROM m_loan ml ");
-        insertSqlStatementBuilder.append(" INNER JOIN m_loan_repayment_schedule mr on mr.loan_id = ml.id ");
-        insertSqlStatementBuilder.append(" left join m_product_loan_recalculation_details prd on prd.product_id = ml.product_id ");
-        insertSqlStatementBuilder.append(" WHERE ml.loan_status_id = 300 ");// active
-        if (!isForAllLoans) {
-            insertSqlStatementBuilder.append(" and ml.id IN (?)");
+    private void logUpdatedRecords(final int[]... batchCounts) {
+        if (log.isDebugEnabled()) {
+            final long updated = Arrays.stream(batchCounts).flatMapToInt(Arrays::stream).asLongStream().sum();
+            log.debug("Records affected by updateLoanArrearsAgeingDetails: {}", updated);
         }
-        insertSqlStatementBuilder.append(" and mr.completed_derived is false ");
-        insertSqlStatementBuilder.append(" and mr.duedate < ")
-                .append(sqlGenerator.subDate(sqlGenerator.currentBusinessDate(), "COALESCE(ml.grace_on_arrears_ageing, 0)", "day"))
-                .append(" ");
-        insertSqlStatementBuilder
-                .append(" and (prd.arrears_based_on_original_schedule = false or prd.arrears_based_on_original_schedule is null) ");
-        insertSqlStatementBuilder.append(" GROUP BY ml.id");
-        return insertSqlStatementBuilder.toString();
+    }
+
+    private SQLInsertClause ageingInsert(final Predicate loanFilter) {
+        final QMLoan loan = QMLoan.mLoan;
+        final QMLoanRepaymentSchedule schedule = QMLoanRepaymentSchedule.mLoanRepaymentSchedule;
+        final QMProductLoanRecalculationDetails recalculation = QMProductLoanRecalculationDetails.mProductLoanRecalculationDetails;
+
+        final NumberExpression<BigDecimal> principal = schedule.principalAmount.coalesce(BigDecimal.ZERO)
+                .subtract(schedule.principalCompletedDerived.coalesce(BigDecimal.ZERO))
+                .subtract(schedule.principalWrittenoffDerived.coalesce(BigDecimal.ZERO)).sumBigDecimal();
+        final NumberExpression<BigDecimal> interest = schedule.interestAmount.coalesce(BigDecimal.ZERO)
+                .subtract(schedule.interestWrittenoffDerived.coalesce(BigDecimal.ZERO))
+                .subtract(schedule.interestWaivedDerived.coalesce(BigDecimal.ZERO))
+                .subtract(schedule.interestCompletedDerived.coalesce(BigDecimal.ZERO)).sumBigDecimal();
+        final NumberExpression<BigDecimal> fees = schedule.feeChargesAmount.coalesce(BigDecimal.ZERO)
+                .subtract(schedule.feeChargesWrittenoffDerived.coalesce(BigDecimal.ZERO))
+                .subtract(schedule.feeChargesWaivedDerived.coalesce(BigDecimal.ZERO))
+                .subtract(schedule.feeChargesCompletedDerived.coalesce(BigDecimal.ZERO)).sumBigDecimal();
+        final NumberExpression<BigDecimal> penalties = schedule.penaltyChargesAmount.coalesce(BigDecimal.ZERO)
+                .subtract(schedule.penaltyChargesWrittenoffDerived.coalesce(BigDecimal.ZERO))
+                .subtract(schedule.penaltyChargesWaivedDerived.coalesce(BigDecimal.ZERO))
+                .subtract(schedule.penaltyChargesCompletedDerived.coalesce(BigDecimal.ZERO)).sumBigDecimal();
+        final String overdueDateSql = sqlGenerator.subDate(sqlGenerator.currentBusinessDate(), "{0}", "day");
+
+        final DateTemplate<Date> overdueDate = Expressions.dateTemplate(Date.class, overdueDateSql, loan.graceOnArrearsAgeing.coalesce(0));
+        return queryFactory.insert(AGEING)
+                .columns(AGEING.loanId, AGEING.principalOverdueDerived, AGEING.interestOverdueDerived, AGEING.feeChargesOverdueDerived,
+                        AGEING.penaltyChargesOverdueDerived, AGEING.totalOverdueDerived, AGEING.overdueSinceDateDerived)
+                .select(SQLExpressions
+                        .select(loan.id, principal, interest, fees, penalties, principal.add(interest).add(fees).add(penalties),
+                                schedule.duedate.min())
+                        .from(loan).innerJoin(schedule).on(schedule.loanId.eq(loan.id)).leftJoin(recalculation)
+                        .on(recalculation.productId.eq(loan.productId))
+                        .where(loan.loanStatusId.eq(LoanStatus.ACTIVE.getValue()), loanFilter, schedule.completedDerived.isFalse(),
+                                schedule.duedate.before(overdueDate), recalculation.arrearsBasedOnOriginalSchedule.isFalse()
+                                        .or(recalculation.arrearsBasedOnOriginalSchedule.isNull()))
+                        .groupBy(loan.id));
     }
 
     private List<String> updateLoanArrearsAgeingDetailsWithOriginalSchedule(List<Long> loanIdsForUpdate) {
@@ -231,56 +218,35 @@ public class LoanArrearsAgeingUpdateHandler {
     }
 
     private Map<Long, List<LoanSchedulePeriodData>> getScheduleDate(List<Long> loanIds) {
-        LoanOriginalScheduleExtractor loanOriginalScheduleExtractor = new LoanOriginalScheduleExtractor(sqlGenerator);
-        final NamedParameterJdbcTemplate namedJdbcTemplate = new NamedParameterJdbcTemplate(jdbcTemplate);
-        SqlParameterSource parameters = new MapSqlParameterSource("loanIds", loanIds);
-        return namedJdbcTemplate.query(loanOriginalScheduleExtractor.schema, parameters, loanOriginalScheduleExtractor);
+        QMLoan ml = new QMLoan("ml");
+        QMLoanRepaymentScheduleHistory mr = new QMLoanRepaymentScheduleHistory("mr");
+        QMLoanRepaymentScheduleHistory lrs = new QMLoanRepaymentScheduleHistory("lrs");
+        String overdueDateSql = sqlGenerator.subDate(sqlGenerator.currentBusinessDate(), "{0}", "day");
+        List<Tuple> rows = queryFactory
+                .select(ml.id, mr.installment, mr.fromdate, mr.duedate, mr.principalAmount, mr.interestAmount, mr.feeChargesAmount,
+                        mr.penaltyChargesAmount)
+                .from(ml).innerJoin(mr).on(mr.loanId.eq(ml.id))
+                .where(mr.duedate.before(Expressions.dateTemplate(Date.class, overdueDateSql, ml.graceOnArrearsAgeing.coalesce(0))),
+                        ml.id.in(loanIds),
+                        mr.version.eq(SQLExpressions.select(lrs.version.max()).from(lrs).where(lrs.loanId.eq(mr.loanId))))
+                .orderBy(ml.id.asc(), mr.duedate.asc()).fetch();
+        Map<Long, List<LoanSchedulePeriodData>> scheduleDate = new HashMap<>();
+        for (Tuple row : rows) {
+            scheduleDate.computeIfAbsent(row.get(0, Long.class), ignored -> new ArrayList<>()).add(mapSchedulePeriod(row));
+        }
+        return scheduleDate;
     }
 
-    private static final class LoanOriginalScheduleExtractor implements ResultSetExtractor<Map<Long, List<LoanSchedulePeriodData>>> {
+    private static LoanSchedulePeriodData mapSchedulePeriod(Tuple row) {
+        Date fromDate = row.get(2, Date.class);
+        Date dueDate = row.get(3, Date.class);
+        return LoanSchedulePeriodData.repaymentOnlyPeriod(row.get(1, Integer.class), fromDate == null ? null : fromDate.toLocalDate(),
+                dueDate.toLocalDate(), zeroIfNull(row.get(4, BigDecimal.class)), null, zeroIfNull(row.get(5, BigDecimal.class)),
+                zeroIfNull(row.get(6, BigDecimal.class)), zeroIfNull(row.get(7, BigDecimal.class)));
+    }
 
-        private final String schema;
-
-        LoanOriginalScheduleExtractor(DatabaseSpecificSQLGenerator sqlGenerator) {
-            final StringBuilder scheduleDetail = new StringBuilder();
-            scheduleDetail.append(
-                    "select ml.id as loanId, mr.installment as installmentNumber, mr.fromdate as fromDate, mr.duedate as dueDate, mr.principal_amount as principalAmount, ");
-            scheduleDetail.append(
-                    "mr.interest_amount as interestAmount, mr.fee_charges_amount as feeAmount, mr.penalty_charges_amount as penaltyAmount  ");
-            scheduleDetail.append("from m_loan ml  INNER JOIN m_loan_repayment_schedule_history mr on mr.loan_id = ml.id ");
-            scheduleDetail.append("where mr.duedate  < "
-                    + sqlGenerator.subDate(sqlGenerator.currentBusinessDate(), "COALESCE(ml.grace_on_arrears_ageing, 0)", "day") + " and ");
-            scheduleDetail.append("ml.id IN(:loanIds)").append(" and  mr.version = (");
-            scheduleDetail.append("select max(lrs.version) from m_loan_repayment_schedule_history lrs where mr.loan_id = lrs.loan_id");
-            scheduleDetail.append(") order by ml.id,mr.duedate");
-            this.schema = scheduleDetail.toString();
-        }
-
-        @Override
-        public Map<Long, List<LoanSchedulePeriodData>> extractData(ResultSet rs) throws SQLException, DataAccessException {
-            Map<Long, List<LoanSchedulePeriodData>> scheduleDate = new HashMap<>();
-
-            while (rs.next()) {
-                Long loanId = rs.getLong("loanId");
-                List<LoanSchedulePeriodData> periodDatas = scheduleDate.computeIfAbsent(loanId, k -> new ArrayList<>());
-                periodDatas.add(fetchLoanSchedulePeriodData(rs));
-            }
-
-            return scheduleDate;
-        }
-
-        private LoanSchedulePeriodData fetchLoanSchedulePeriodData(ResultSet rs) throws SQLException {
-            final Integer installmentNumber = JdbcSupport.getInteger(rs, "installmentNumber");
-            final LocalDate fromDate = JdbcSupport.getLocalDate(rs, "fromDate");
-            final LocalDate dueDate = JdbcSupport.getLocalDate(rs, "dueDate");
-            final BigDecimal principalDue = JdbcSupport.getBigDecimalDefaultToZeroIfNull(rs, "principalAmount");
-            final BigDecimal interestDueOnPrincipalOutstanding = JdbcSupport.getBigDecimalDefaultToZeroIfNull(rs, "interestAmount");
-            final BigDecimal feeChargesDueForPeriod = JdbcSupport.getBigDecimalDefaultToZeroIfNull(rs, "feeAmount");
-            final BigDecimal penaltyChargesDueForPeriod = JdbcSupport.getBigDecimalDefaultToZeroIfNull(rs, "penaltyAmount");
-            return LoanSchedulePeriodData.repaymentOnlyPeriod(installmentNumber, fromDate, dueDate, principalDue, null,
-                    interestDueOnPrincipalOutstanding, feeChargesDueForPeriod, penaltyChargesDueForPeriod);
-
-        }
+    private static BigDecimal zeroIfNull(BigDecimal amount) {
+        return amount == null ? BigDecimal.ZERO : amount;
     }
 
 }

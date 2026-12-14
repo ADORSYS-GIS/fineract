@@ -47,6 +47,7 @@ import org.apache.fineract.organisation.teller.data.CashierTransactionsWithSumma
 import org.apache.fineract.organisation.teller.data.TellerData;
 import org.apache.fineract.organisation.teller.domain.CashierTxnType;
 import org.apache.fineract.organisation.teller.domain.TellerStatus;
+import org.apache.fineract.organisation.teller.exception.CashierNotFoundException;
 import org.apache.fineract.useradministration.domain.AppUser;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.dao.EmptyResultDataAccessException;
@@ -126,9 +127,21 @@ public class TellerManagementReadPlatformServiceImpl implements TellerManagement
         }
     }
 
+    /**
+     * The tellers of one office, or of the caller's own office hierarchy when no office is asked for. The hierarchy
+     * restriction is kept in both cases, so an office outside the caller's own subtree yields nothing rather than
+     * another branch's tellers.
+     */
     @Override
-    public Collection<TellerData> getTellers(Long officeId) {
-        return retrieveAllTellers(false);
+    public Collection<TellerData> getTellers(final Long officeId) {
+        if (officeId == null) {
+            return retrieveAllTellers(false);
+        }
+        final String hierarchy = this.context.authenticatedUser().getOffice().getHierarchy();
+        final TellerMapper tm = new TellerMapper();
+        final String sql = "select " + tm.schema() + "where o.hierarchy like ? and t.office_id = ? order by o.hierarchy";
+
+        return this.jdbcTemplate.query(sql, tm, new Object[] { hierarchy + "%", officeId }); // NOSONAR
     }
 
     @Override
@@ -151,7 +164,7 @@ public class TellerManagementReadPlatformServiceImpl implements TellerManagement
 
             return this.jdbcTemplate.queryForObject(sql, cm, new Object[] { cashierId }); // NOSONAR
         } catch (final EmptyResultDataAccessException e) {
-            throw new StaffNotFoundException(cashierId, e);
+            throw new CashierNotFoundException(cashierId, e);
         }
     }
 

@@ -34,8 +34,11 @@ import org.apache.fineract.commands.service.PortfolioCommandSourceWritePlatformS
 import org.apache.fineract.infrastructure.bulkimport.constants.JournalEntryConstants;
 import org.apache.fineract.infrastructure.bulkimport.constants.TemplatePopulateImportConstants;
 import org.apache.fineract.infrastructure.bulkimport.data.Count;
+import org.apache.fineract.infrastructure.bulkimport.data.GlobalEntityType;
+import org.apache.fineract.infrastructure.bulkimport.importhandler.BulkImportTemplateLayout;
 import org.apache.fineract.infrastructure.bulkimport.importhandler.ImportHandler;
 import org.apache.fineract.infrastructure.bulkimport.importhandler.ImportHandlerUtils;
+import org.apache.fineract.infrastructure.bulkimport.importhandler.ImportHandlerUtils.MandatoryColumn;
 import org.apache.fineract.infrastructure.bulkimport.importhandler.helper.CurrencyDateCodeSerializer;
 import org.apache.fineract.infrastructure.bulkimport.importhandler.helper.DateSerializer;
 import org.apache.fineract.infrastructure.core.serialization.GoogleGsonSerializerHelper;
@@ -79,7 +82,7 @@ public class JournalEntriesImportHandler implements ImportHandler {
         LocalDate transactionDate = null;
 
         Sheet addJournalEntriesSheet = workbook.getSheet(TemplatePopulateImportConstants.JOURNAL_ENTRY_SHEET_NAME);
-        Integer noOfEntries = ImportHandlerUtils.getNumberOfRows(addJournalEntriesSheet, 4);
+        Integer noOfEntries = BulkImportTemplateLayout.of(GlobalEntityType.GL_JOURNAL_ENTRIES).countRows(addJournalEntriesSheet);
         Map<String, String> failedTransactionsIdWithErrorMessage = new HashMap<>();
         Map<String, Integer> transactionIdWithRowStart = new HashMap<>();
         for (int rowIndex = 1; rowIndex <= noOfEntries; rowIndex++) {
@@ -91,7 +94,7 @@ public class JournalEntriesImportHandler implements ImportHandler {
                 if (currentTransactionId == null) {
                     LOG.error("Problem occurred in readExcelFile function: failed read transactional ID in {} row.", rowIndex);
                     errorCount.incrementAndGet();
-                    ImportHandlerUtils.writeErrorMessage(addJournalEntriesSheet, rowIndex, "Error occurred read transactional ID",
+                    ImportHandlerUtils.writeErrorMessage(addJournalEntriesSheet, rowIndex, "Transaction Id is mandatory",
                             JournalEntryConstants.STATUS_COL);
                     continue;
                 }
@@ -230,6 +233,10 @@ public class JournalEntriesImportHandler implements ImportHandler {
 
         for (JournalEntryData transaction : glTransactions) {
             try {
+                ImportHandlerUtils.requireColumns(addJournalEntriesSheet.getRow(transaction.getRowIndex()),
+                        new MandatoryColumn(JournalEntryConstants.OFFICE_NAME_COL, "Office Name"),
+                        new MandatoryColumn(JournalEntryConstants.TRANSACION_ON_DATE_COL, "Transaction On"),
+                        new MandatoryColumn(JournalEntryConstants.CURRENCY_NAME_COL, "Currency Type"));
                 String payload = gsonBuilder.create().toJson(transaction);
                 final CommandWrapper commandRequest = new CommandWrapperBuilder() //
                         .createJournalEntry() //

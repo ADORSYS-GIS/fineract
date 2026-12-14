@@ -92,7 +92,7 @@ public class ClientLoanCreditBalanceRefundandRepaymentTypeIntegrationTest extend
         Account overpaymentAccount = getAccounts().getOverpaymentAccount();
         loanProductTestBuilder = loanProductTestBuilder //
                 .withPrincipal(principal) //
-                .withShortName(Utils.uniqueRandomStringGenerator("", 4)) //
+                .withShortName(Utils.uniqueRandomStringGenerator("", 8)) //
                 .withNumberOfRepayments("4") //
                 .withRepaymentAfterEvery("1") //
                 .withRepaymentTypeAsMonth() //
@@ -224,7 +224,7 @@ public class ClientLoanCreditBalanceRefundandRepaymentTypeIntegrationTest extend
 
             assertErrorGlobalisationCode(exception, "error.msg.transactionAmount.invalid.must.be.>zero.and<=overpaidamount");
 
-            final Float negativeRefund = (float) -1.00;
+            final Float negativeRefund = -1.00f;
             exception = assertThrows(CallFailedRuntimeException.class, () -> makeCreditBalanceRefund(disbursedLoanID,
                     creditBalanceRefundRequest(creditBalanceRefundDate, negativeRefund, null)));
             assertErrorGlobalisationCode(exception, "validation.msg.loan.transaction.transactionAmount.not.greater.than.zero");

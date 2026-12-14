@@ -268,7 +268,7 @@ public final class LoanProductDataValidator {
         baseDataValidator.reset().parameter(NAME).value(name).notBlank().notExceedingLengthOf(100);
 
         final String shortName = this.fromApiJsonHelper.extractStringNamed(LoanProductConstants.SHORT_NAME, element);
-        baseDataValidator.reset().parameter(LoanProductConstants.SHORT_NAME).value(shortName).notBlank().notExceedingLengthOf(4);
+        baseDataValidator.reset().parameter(LoanProductConstants.SHORT_NAME).value(shortName).notBlank().notExceedingLengthOf(8);
 
         final String description = this.fromApiJsonHelper.extractStringNamed(DESCRIPTION, element);
         baseDataValidator.reset().parameter(DESCRIPTION).value(description).notExceedingLengthOf(500);
@@ -809,9 +809,9 @@ public final class LoanProductDataValidator {
                     .extractBooleanNamed(LoanProductConstants.ENABLE_ACCRUAL_ACTIVITY_POSTING, element);
             baseDataValidator.reset().parameter(LoanProductConstants.ENABLE_ACCRUAL_ACTIVITY_POSTING).value(enableAccrualActivityPosting)
                     .ignoreIfNull().validateForBooleanValue();
-            if (!AccountingValidations.isAccrualBasedAccounting(accountingRuleType)) {
-                baseDataValidator.reset().parameter(LoanProductConstants.ENABLE_ACCRUAL_ACTIVITY_POSTING).isOneOfTheseValues(true)
-                        .failWithCode("should be false for non accrual accounting");
+            if (Boolean.TRUE.equals(enableAccrualActivityPosting)) {
+                baseDataValidator.reset().parameter(LoanProductConstants.ENABLE_ACCRUAL_ACTIVITY_POSTING)
+                        .value(enableAccrualActivityPosting).failWithCode("should be false for non accrual accounting");
             }
         }
 
@@ -1441,7 +1441,7 @@ public final class LoanProductDataValidator {
 
         if (this.fromApiJsonHelper.parameterExists(LoanProductConstants.SHORT_NAME, element)) {
             final String shortName = this.fromApiJsonHelper.extractStringNamed(LoanProductConstants.SHORT_NAME, element);
-            baseDataValidator.reset().parameter(LoanProductConstants.SHORT_NAME).value(shortName).notBlank().notExceedingLengthOf(4);
+            baseDataValidator.reset().parameter(LoanProductConstants.SHORT_NAME).value(shortName).notBlank().notExceedingLengthOf(8);
         }
 
         if (this.fromApiJsonHelper.parameterExists(DESCRIPTION, element)) {

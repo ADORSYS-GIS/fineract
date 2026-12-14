@@ -30,10 +30,13 @@ import org.apache.fineract.command.core.CommandDispatcher;
 import org.apache.fineract.infrastructure.bulkimport.constants.StaffConstants;
 import org.apache.fineract.infrastructure.bulkimport.constants.TemplatePopulateImportConstants;
 import org.apache.fineract.infrastructure.bulkimport.data.Count;
+import org.apache.fineract.infrastructure.bulkimport.data.GlobalEntityType;
+import org.apache.fineract.infrastructure.bulkimport.importhandler.BulkImportTemplateLayout;
 import org.apache.fineract.infrastructure.bulkimport.importhandler.ImportHandler;
 import org.apache.fineract.infrastructure.bulkimport.importhandler.ImportHandlerUtils;
 import org.apache.fineract.infrastructure.bulkimport.importhandler.helper.DateSerializer;
 import org.apache.fineract.infrastructure.core.serialization.GoogleGsonSerializerHelper;
+import org.apache.fineract.infrastructure.security.service.PlatformSecurityContext;
 import org.apache.fineract.organisation.staff.command.StaffCreateCommand;
 import org.apache.fineract.organisation.staff.data.StaffCreateResponse;
 import org.apache.fineract.organisation.staff.data.StaffData;
@@ -54,9 +57,14 @@ public class StaffImportHandler implements ImportHandler {
     private final CommandDispatcher dispatcher;
     private final StaffDataMapper staffDataMapper;
     private final StaffDateMapper staffDateMapper;
+    private final PlatformSecurityContext context;
 
     @Override
     public Count process(final Workbook workbook, final String locale, final String dateFormat) {
+        if (this.context.authenticatedUser().hasNotPermissionForAnyOf("ALL_FUNCTIONS", "CREATE_STAFF")) {
+            return ImportHandlerUtils.rejectUnauthorizedRows(workbook.getSheet(TemplatePopulateImportConstants.EMPLOYEE_SHEET_NAME),
+                    StaffConstants.STATUS_COL, "User has no authority to create staff", GlobalEntityType.STAFF);
+        }
         AtomicInteger errorCount = new AtomicInteger();
         List<StaffData> staffList = readExcelFile(workbook, locale, dateFormat, errorCount);
         return importEntity(workbook, staffList, dateFormat, errorCount.get());
@@ -65,7 +73,7 @@ public class StaffImportHandler implements ImportHandler {
     private List<StaffData> readExcelFile(final Workbook workbook, final String locale, final String dateFormat, AtomicInteger errorCount) {
         List<StaffData> staffList = new ArrayList<>();
         Sheet staffSheet = workbook.getSheet(TemplatePopulateImportConstants.EMPLOYEE_SHEET_NAME);
-        Integer noOfEntries = ImportHandlerUtils.getNumberOfRows(staffSheet, TemplatePopulateImportConstants.FIRST_COLUMN_INDEX);
+        Integer noOfEntries = BulkImportTemplateLayout.of(GlobalEntityType.STAFF).countRows(staffSheet);
         for (int rowIndex = 1; rowIndex <= noOfEntries; rowIndex++) {
             Row row;
             row = staffSheet.getRow(rowIndex);
